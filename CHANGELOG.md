@@ -1,3 +1,76 @@
+## [2.0.0] - 2026-11-19
+
+A rebuilt reactive core and an audit's worth of fixes. See "Migrating from
+1.x" in the README.
+
+### Changed (breaking)
+
+- New core: one dependency graph shared by `Signal`, `Computed` and `Effect`.
+  Writes mark dependents stale at once; listeners and effects run once, after
+  the write or batch, untracked, and always see consistent values.
+- `Computed` is lazy (computes on first read), holds no subscriptions while
+  nothing watches it, and only notifies when its result changes (`==` or the
+  new `equals:`). Errors are cached and rethrown until a source changes.
+- `AsyncSnapshot` is renamed `SignalSnapshot` (it clashed with Flutter's); it
+  has value equality and a real `hasData` flag.
+- `package:just_signals` no longer re-exports `just_memory`; the dependency is
+  gone.
+- `on` is now `onChange` (with `equals:`; the callback runs untracked).
+  `once`, the top-level `map`/`where`, `Selector`, the `.signal` extension on
+  every object, `BroadcastStreamSignal`, `FutureListSignal.parallel` and
+  `StreamSignal.cancelOnDispose` are removed. `mapItems`/`whereItems` replace
+  `map`/`where`.
+- `SignalBatch`, `SignalTransaction`, `Signal.startTracking/stopTracking/
+  isTracking` and `dispatchNotifications` are no longer public.
+- `SignalBuilder` rebuilds on every notification (so `forceSet` with the same
+  object rebuilds it), like `ValueListenableBuilder`.
+- Errors thrown by listeners, effects and cleanups are reported through
+  `FlutterError.reportError` and no longer stop the other listeners.
+- `SignalScope.run` registers signals and computed values too;
+  `SignalScope.register` throws for anything else.
+
+### Added
+
+- `ReadonlySignal<T>`, the common base of `Signal` and `Computed`; `peek()`,
+  `debugLabel` and `watch()` on both.
+- `untracked()`, `Effect.isPaused`, and `equals:` on `Computed`, `computed()`
+  and `select()`.
+
+### Fixed
+
+- `transaction()` never rolled back (and notified listeners anyway).
+- `once()` always threw a `LateError`.
+- Disposing a `SignalScope` with child scopes threw a
+  `ConcurrentModificationError`; a scope made with `parent:` was not disposed
+  with its parent.
+- An effect reading a computed tracked the computed's old dependencies, so it
+  stopped reacting after a condition inside the computed flipped.
+- A computed read inside `batch()` returned a stale value.
+- `Computed.invalidate()` silenced the next real change.
+- A computed or effect that threw once lost all its subscriptions.
+- One throwing listener stopped the rest; inside a batch, other signals'
+  notifications were lost.
+- `select()` and `combineAll()` notified even when nothing they hold changed.
+- Reads made by listeners became dependencies of the effect whose write
+  triggered them.
+- `SignalBuilder` could show a stale value when a signal changed and changed
+  back within one frame; signals written during build no longer throw.
+- `SignalSelector` kept using the first `selector` it was given.
+- `AsyncSignal.load` and `DebouncedFutureSignal` let a slower, older operation
+  overwrite a newer one; `FutureSignal.reset()` did not stop the running one.
+- `toValueNotifier()` and `toSignal()` never removed their listeners; writing
+  the signal after disposing the notifier threw.
+- `Effect.trigger()` undid `pause()`, and changes made while paused were lost.
+- Disposing a signal or effect outside `run()` removed it from the wrong
+  scope.
+- `FutureListSignal` could leave errors from later futures unhandled.
+- `StreamSignal.isActive` stayed true after the stream ended.
+- Every notification copied the listener list.
+- `SignalScopeWidget.of` (and `context.createSignal`) can be used from
+  `initState`.
+
+---
+
 ## [1.0.2] - 2026-04-19
 
 ### Changed

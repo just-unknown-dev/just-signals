@@ -1,18 +1,17 @@
 name: just_signals
-description: "A high-performance signal-driven state management library for Flutter. Features reactive primitives, zero-GC memory pooling, surgical widget updates, and async signal support."
-version: 1.0.2
+description: "Signal-driven state management for Flutter: signals, lazy computed values and effects on a glitch-free graph, widgets that rebuild only what changed, and async signals."
+version: 2.0.0
 homepage: https://github.com/just-unknown-dev/just-signals
 repository: https://github.com/just-unknown-dev/just-signals
 issue_tracker: https://github.com/just-unknown-dev/just-signals/issues
 
 environment:
   sdk: ^3.11.0
-  flutter: ">=1.17.0"
+  flutter: ">=3.41.0"
 
 dependencies:
   flutter:
     sdk: flutter
-  just_memory: ^0.1.0
 
 dev_dependencies:
   flutter_test:

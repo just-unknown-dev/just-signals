@@ -2,7 +2,7 @@ library;
 
 import 'dart:async';
 
-import '../core/signal.dart';
+import '../core/reactive.dart';
 import 'async_signal.dart';
 
 /// A signal that wraps a Future for one-shot async operations.
@@ -22,11 +22,11 @@ import 'async_signal.dart';
 ///   },
 /// );
 /// ```
-class FutureSignal<T> extends Signal<AsyncSnapshot<T>> {
+class FutureSignal<T> extends Signal<SignalSnapshot<T>> {
   /// Creates a future signal that immediately starts the operation.
   FutureSignal(Future<T> Function() futureBuilder, {String? debugLabel})
     : super(
-        AsyncSnapshot<T>.loading(),
+        SignalSnapshot<T>.loading(),
         debugLabel: debugLabel ?? 'FutureSignal<$T>',
       ) {
     _execute(futureBuilder);
@@ -35,19 +35,21 @@ class FutureSignal<T> extends Signal<AsyncSnapshot<T>> {
   /// Creates a future signal from an existing future.
   FutureSignal.from(Future<T> future, {String? debugLabel})
     : super(
-        AsyncSnapshot<T>.loading(),
+        SignalSnapshot<T>.loading(),
         debugLabel: debugLabel ?? 'FutureSignal<$T>',
       ) {
     _execute(() => future);
   }
 
-  /// Creates a future signal that waits for manual triggering.
+  /// Creates a future signal that waits for [execute].
   FutureSignal.lazy({String? debugLabel})
     : super(
-        AsyncSnapshot<T>.idle(),
+        SignalSnapshot<T>.idle(),
         debugLabel: debugLabel ?? 'FutureSignal<$T>',
       );
 
+  /// Counts operations, so only the latest one may write its outcome.
+  int _generation = 0;
   bool _isCompleted = false;
   bool _isCancelled = false;
 
@@ -70,133 +72,159 @@ class FutureSignal<T> extends Signal<AsyncSnapshot<T>> {
   bool get isLoading => value.isLoading;
 
   Future<void> _execute(Future<T> Function() futureBuilder) async {
-    value = AsyncSnapshot<T>.loading();
+    final generation = ++_generation;
+    value = SignalSnapshot<T>.loading();
 
     try {
       final result = await futureBuilder();
-      if (_isCancelled) return;
-
+      if (generation != _generation) return;
       _isCompleted = true;
-      value = AsyncSnapshot.withData(result);
+      value = SignalSnapshot<T>.withData(result);
     } catch (e, st) {
-      if (_isCancelled) return;
-
+      if (generation != _generation) return;
       _isCompleted = true;
-      value = AsyncSnapshot.withError(e, st);
+      value = SignalSnapshot<T>.withError(e, st);
     }
   }
 
-  /// Executes the future (for lazy signals).
+  /// Runs [futureBuilder] (for lazy signals). An operation already in
+  /// progress is overtaken: its outcome is ignored.
   Future<void> execute(Future<T> Function() futureBuilder) {
     if (_isCompleted) {
       throw StateError('FutureSignal has already completed');
     }
+    _isCancelled = false;
     return _execute(futureBuilder);
   }
 
-  /// Cancels the operation (prevents updating signal after completion).
+  /// Ignores the outcome of the operation in progress.
   void cancel() {
     _isCancelled = true;
+    _generation++;
   }
 
-  /// Resets the signal to idle state (for lazy signals).
+  /// Goes back to idle, ignoring any operation in progress, so [execute]
+  /// can run again.
   void reset() {
+    _generation++;
     _isCompleted = false;
     _isCancelled = false;
-    value = AsyncSnapshot<T>.idle();
+    value = SignalSnapshot<T>.idle();
+  }
+
+  @override
+  void dispose() {
+    _generation++;
+    super.dispose();
   }
 }
 
-/// A signal that handles a list of futures.
-class FutureListSignal<T> extends Signal<AsyncSnapshot<List<T>>> {
-  FutureListSignal(
-    List<Future<T>> futures, {
-    bool parallel = true,
-    String? debugLabel,
-  }) : super(
-         AsyncSnapshot<List<T>>.loading(),
-         debugLabel: debugLabel ?? 'FutureListSignal<$T>',
-       ) {
-    if (parallel) {
-      _executeParallel(futures);
-    } else {
-      _executeSequential(futures);
-    }
+/// A signal that waits for a list of futures.
+///
+/// The futures are already running when they are passed in; the signal
+/// holds their results, in order, once all have finished, or the first
+/// error.
+class FutureListSignal<T> extends Signal<SignalSnapshot<List<T>>> {
+  /// Creates a signal that waits for all of [futures].
+  FutureListSignal(List<Future<T>> futures, {String? debugLabel})
+    : super(
+        SignalSnapshot<List<T>>.loading(),
+        debugLabel: debugLabel ?? 'FutureListSignal<$T>',
+      ) {
+    _wait(futures);
   }
 
-  Future<void> _executeParallel(List<Future<T>> futures) async {
+  bool _isDisposed = false;
+
+  Future<void> _wait(List<Future<T>> futures) async {
     try {
       final results = await Future.wait(futures);
-      value = AsyncSnapshot.withData(results);
+      if (_isDisposed) return;
+      value = SignalSnapshot<List<T>>.withData(results);
     } catch (e, st) {
-      value = AsyncSnapshot.withError(e, st);
+      if (_isDisposed) return;
+      value = SignalSnapshot<List<T>>.withError(e, st);
     }
   }
 
-  Future<void> _executeSequential(List<Future<T>> futures) async {
-    final results = <T>[];
-    try {
-      for (final future in futures) {
-        results.add(await future);
-      }
-      value = AsyncSnapshot.withData(results);
-    } catch (e, st) {
-      value = AsyncSnapshot.withError(e, st);
-    }
-  }
-
+  /// The results, once all futures have finished.
   List<T>? get data => value.data;
+
+  /// Whether all futures have finished successfully.
   bool get hasData => value.hasData;
+
+  @override
+  void dispose() {
+    _isDisposed = true;
+    super.dispose();
+  }
 }
 
-/// A debounced future signal that delays execution.
+/// A future signal that waits for a quiet moment before running.
 ///
-/// Useful for search inputs where you want to wait for the user to stop typing.
-class DebouncedFutureSignal<T> extends Signal<AsyncSnapshot<T>> {
+/// Useful for search inputs where you want to wait for the user to stop
+/// typing. Only the latest operation counts: a slower earlier one that
+/// finishes afterwards is ignored.
+class DebouncedFutureSignal<T> extends Signal<SignalSnapshot<T>> {
+  /// Creates an idle signal that waits [duration] before each operation.
   DebouncedFutureSignal({required this.duration, String? debugLabel})
     : super(
-        AsyncSnapshot<T>.idle(),
+        SignalSnapshot<T>.idle(),
         debugLabel: debugLabel ?? 'DebouncedFutureSignal<$T>',
       );
 
+  /// How long [schedule] waits for no further calls before running.
   final Duration duration;
   Timer? _debounceTimer;
 
-  /// Schedules a future to execute after the debounce duration.
+  /// Counts operations, so only the latest one may write its outcome.
+  int _generation = 0;
+
+  /// Runs [futureBuilder] after [duration], unless called again first.
   void schedule(Future<T> Function() futureBuilder) {
     _debounceTimer?.cancel();
     _debounceTimer = Timer(duration, () => _execute(futureBuilder));
   }
 
-  /// Immediately executes without waiting for debounce.
+  /// Runs [futureBuilder] now, dropping a scheduled one.
   void executeNow(Future<T> Function() futureBuilder) {
     _debounceTimer?.cancel();
+    _debounceTimer = null;
     _execute(futureBuilder);
   }
 
   Future<void> _execute(Future<T> Function() futureBuilder) async {
-    value = AsyncSnapshot<T>.loading();
+    final generation = ++_generation;
+    value = SignalSnapshot<T>.loading();
     try {
       final result = await futureBuilder();
-      value = AsyncSnapshot.withData(result);
+      if (generation != _generation) return;
+      value = SignalSnapshot<T>.withData(result);
     } catch (e, st) {
-      value = AsyncSnapshot.withError(e, st);
+      if (generation != _generation) return;
+      value = SignalSnapshot<T>.withError(e, st);
     }
   }
 
-  /// Cancels any pending execution.
+  /// Drops a scheduled operation and ignores the outcome of a running one.
   void cancel() {
     _debounceTimer?.cancel();
     _debounceTimer = null;
+    _generation++;
   }
 
+  /// The current data.
   T? get data => value.data;
+
+  /// Whether has data.
   bool get hasData => value.hasData;
+
+  /// Whether is loading.
   bool get isLoading => value.isLoading;
 
   @override
   void dispose() {
-    _debounceTimer?.cancel();
+    cancel();
     super.dispose();
   }
 }

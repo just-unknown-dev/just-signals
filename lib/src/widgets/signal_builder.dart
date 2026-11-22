@@ -1,14 +1,39 @@
 library;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 
-import '../core/signal.dart';
-
-/// A widget that rebuilds only when its signal changes.
+/// Rebuilds a [State] when something it listens to notifies.
 ///
-/// SignalBuilder provides surgical rendering - when the signal value changes,
-/// only this specific widget rebuilds, leaving the rest of the tree untouched.
+/// A notification that arrives while the frame is building, laying out or
+/// painting cannot call `setState` safely, so the rebuild waits for the end
+/// of that frame. Builders read the current value when they build, so a
+/// value that changes and changes back within one frame shows correctly.
+mixin _RebuildOnNotify<W extends StatefulWidget> on State<W> {
+  bool _rebuildScheduled = false;
+
+  void _markNeedsRebuild() {
+    if (!mounted) return;
+    final scheduler = SchedulerBinding.instance;
+    if (scheduler.schedulerPhase == SchedulerPhase.persistentCallbacks) {
+      if (_rebuildScheduled) return;
+      _rebuildScheduled = true;
+      scheduler.addPostFrameCallback((_) {
+        _rebuildScheduled = false;
+        if (mounted) setState(() {});
+      });
+      return;
+    }
+    setState(() {});
+  }
+}
+
+/// A widget that rebuilds when its signal notifies.
+///
+/// Only this widget rebuilds, leaving the rest of the tree untouched. It
+/// rebuilds on every notification, including `Signal.forceSet` with the
+/// same object, like Flutter's `ValueListenableBuilder`.
 ///
 /// ```dart
 /// final count = Signal(0);
@@ -19,6 +44,7 @@ import '../core/signal.dart';
 /// );
 /// ```
 class SignalBuilder<T> extends StatefulWidget {
+  /// Creates a widget that rebuilds when [signal] notifies.
   const SignalBuilder({
     super.key,
     required this.signal,
@@ -29,7 +55,7 @@ class SignalBuilder<T> extends StatefulWidget {
   /// The signal to listen to.
   final ValueListenable<T> signal;
 
-  /// Builder function called when the signal changes.
+  /// Builds the widget from the signal's current value.
   final Widget Function(BuildContext context, T value, Widget? child) builder;
 
   /// Optional child widget that doesn't depend on the signal value.
@@ -39,58 +65,45 @@ class SignalBuilder<T> extends StatefulWidget {
   State<SignalBuilder<T>> createState() => _SignalBuilderState<T>();
 }
 
-class _SignalBuilderState<T> extends State<SignalBuilder<T>> {
-  late T _value;
-
+class _SignalBuilderState<T> extends State<SignalBuilder<T>>
+    with _RebuildOnNotify {
   @override
   void initState() {
     super.initState();
-    _value = widget.signal.value;
-    widget.signal.addListener(_onSignalChanged);
+    widget.signal.addListener(_markNeedsRebuild);
   }
 
   @override
   void didUpdateWidget(SignalBuilder<T> oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.signal != widget.signal) {
-      oldWidget.signal.removeListener(_onSignalChanged);
-      _value = widget.signal.value;
-      widget.signal.addListener(_onSignalChanged);
+      oldWidget.signal.removeListener(_markNeedsRebuild);
+      widget.signal.addListener(_markNeedsRebuild);
     }
   }
 
   @override
   void dispose() {
-    widget.signal.removeListener(_onSignalChanged);
+    widget.signal.removeListener(_markNeedsRebuild);
     super.dispose();
-  }
-
-  void _onSignalChanged() {
-    final newValue = widget.signal.value;
-    if (_value != newValue) {
-      setState(() {
-        _value = newValue;
-      });
-    }
   }
 
   @override
   Widget build(BuildContext context) {
-    return widget.builder(context, _value, widget.child);
+    return widget.builder(context, widget.signal.value, widget.child);
   }
 }
 
-/// A widget that consumes multiple signals.
-///
-/// Use this when you need to react to multiple signals in a single widget.
+/// A widget that rebuilds when any of several signals notifies.
 ///
 /// ```dart
 /// SignalConsumer(
 ///   signals: [firstName, lastName],
-///   builder: (context) => Text('${firstName.value} ${lastName.value}'),
+///   builder: (context, child) => Text('${firstName.value} ${lastName.value}'),
 /// );
 /// ```
 class SignalConsumer extends StatefulWidget {
+  /// Creates a widget that rebuilds when any of [signals] notifies.
   const SignalConsumer({
     super.key,
     required this.signals,
@@ -99,7 +112,7 @@ class SignalConsumer extends StatefulWidget {
   });
 
   /// The signals to listen to.
-  final List<ValueListenable<dynamic>> signals;
+  final List<ValueListenable<Object?>> signals;
 
   /// Builder function called when any signal changes.
   final Widget Function(BuildContext context, Widget? child) builder;
@@ -111,28 +124,26 @@ class SignalConsumer extends StatefulWidget {
   State<SignalConsumer> createState() => _SignalConsumerState();
 }
 
-class _SignalConsumerState extends State<SignalConsumer> {
+class _SignalConsumerState extends State<SignalConsumer> with _RebuildOnNotify {
   @override
   void initState() {
     super.initState();
     for (final signal in widget.signals) {
-      signal.addListener(_onSignalChanged);
+      signal.addListener(_markNeedsRebuild);
     }
   }
 
   @override
   void didUpdateWidget(SignalConsumer oldWidget) {
     super.didUpdateWidget(oldWidget);
-    // Remove old listeners
     for (final signal in oldWidget.signals) {
       if (!widget.signals.contains(signal)) {
-        signal.removeListener(_onSignalChanged);
+        signal.removeListener(_markNeedsRebuild);
       }
     }
-    // Add new listeners
     for (final signal in widget.signals) {
       if (!oldWidget.signals.contains(signal)) {
-        signal.addListener(_onSignalChanged);
+        signal.addListener(_markNeedsRebuild);
       }
     }
   }
@@ -140,13 +151,9 @@ class _SignalConsumerState extends State<SignalConsumer> {
   @override
   void dispose() {
     for (final signal in widget.signals) {
-      signal.removeListener(_onSignalChanged);
+      signal.removeListener(_markNeedsRebuild);
     }
     super.dispose();
-  }
-
-  void _onSignalChanged() {
-    setState(() {});
   }
 
   @override
@@ -155,8 +162,9 @@ class _SignalConsumerState extends State<SignalConsumer> {
   }
 }
 
-/// A widget that builds based on two signals.
+/// A widget that builds from two signals.
 class SignalBuilder2<A, B> extends StatefulWidget {
+  /// Creates a widget that rebuilds when [signal1] or [signal2] notifies.
   const SignalBuilder2({
     super.key,
     required this.signal1,
@@ -165,45 +173,51 @@ class SignalBuilder2<A, B> extends StatefulWidget {
     this.child,
   });
 
+  /// The first signal.
   final ValueListenable<A> signal1;
+
+  /// The second signal.
   final ValueListenable<B> signal2;
+
+  /// Builds the widget from both signals' current values.
   final Widget Function(BuildContext context, A value1, B value2, Widget? child)
   builder;
+
+  /// Optional child widget that doesn't depend on the signal values.
   final Widget? child;
 
   @override
   State<SignalBuilder2<A, B>> createState() => _SignalBuilder2State<A, B>();
 }
 
-class _SignalBuilder2State<A, B> extends State<SignalBuilder2<A, B>> {
+class _SignalBuilder2State<A, B> extends State<SignalBuilder2<A, B>>
+    with _RebuildOnNotify {
   @override
   void initState() {
     super.initState();
-    widget.signal1.addListener(_onChanged);
-    widget.signal2.addListener(_onChanged);
+    widget.signal1.addListener(_markNeedsRebuild);
+    widget.signal2.addListener(_markNeedsRebuild);
   }
 
   @override
   void didUpdateWidget(SignalBuilder2<A, B> oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.signal1 != widget.signal1) {
-      oldWidget.signal1.removeListener(_onChanged);
-      widget.signal1.addListener(_onChanged);
+      oldWidget.signal1.removeListener(_markNeedsRebuild);
+      widget.signal1.addListener(_markNeedsRebuild);
     }
     if (oldWidget.signal2 != widget.signal2) {
-      oldWidget.signal2.removeListener(_onChanged);
-      widget.signal2.addListener(_onChanged);
+      oldWidget.signal2.removeListener(_markNeedsRebuild);
+      widget.signal2.addListener(_markNeedsRebuild);
     }
   }
 
   @override
   void dispose() {
-    widget.signal1.removeListener(_onChanged);
-    widget.signal2.removeListener(_onChanged);
+    widget.signal1.removeListener(_markNeedsRebuild);
+    widget.signal2.removeListener(_markNeedsRebuild);
     super.dispose();
   }
-
-  void _onChanged() => setState(() {});
 
   @override
   Widget build(BuildContext context) {
@@ -216,8 +230,9 @@ class _SignalBuilder2State<A, B> extends State<SignalBuilder2<A, B>> {
   }
 }
 
-/// A widget that builds based on three signals.
+/// A widget that builds from three signals.
 class SignalBuilder3<A, B, C> extends StatefulWidget {
+  /// Creates a widget that rebuilds when any of the three signals notifies.
   const SignalBuilder3({
     super.key,
     required this.signal1,
@@ -227,9 +242,16 @@ class SignalBuilder3<A, B, C> extends StatefulWidget {
     this.child,
   });
 
+  /// The first signal.
   final ValueListenable<A> signal1;
+
+  /// The second signal.
   final ValueListenable<B> signal2;
+
+  /// The third signal.
   final ValueListenable<C> signal3;
+
+  /// Builds the widget from the three signals' current values.
   final Widget Function(
     BuildContext context,
     A value1,
@@ -238,6 +260,8 @@ class SignalBuilder3<A, B, C> extends StatefulWidget {
     Widget? child,
   )
   builder;
+
+  /// Optional child widget that doesn't depend on the signal values.
   final Widget? child;
 
   @override
@@ -245,41 +269,40 @@ class SignalBuilder3<A, B, C> extends StatefulWidget {
       _SignalBuilder3State<A, B, C>();
 }
 
-class _SignalBuilder3State<A, B, C> extends State<SignalBuilder3<A, B, C>> {
+class _SignalBuilder3State<A, B, C> extends State<SignalBuilder3<A, B, C>>
+    with _RebuildOnNotify {
   @override
   void initState() {
     super.initState();
-    widget.signal1.addListener(_onChanged);
-    widget.signal2.addListener(_onChanged);
-    widget.signal3.addListener(_onChanged);
+    widget.signal1.addListener(_markNeedsRebuild);
+    widget.signal2.addListener(_markNeedsRebuild);
+    widget.signal3.addListener(_markNeedsRebuild);
   }
 
   @override
   void didUpdateWidget(SignalBuilder3<A, B, C> oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.signal1 != widget.signal1) {
-      oldWidget.signal1.removeListener(_onChanged);
-      widget.signal1.addListener(_onChanged);
+      oldWidget.signal1.removeListener(_markNeedsRebuild);
+      widget.signal1.addListener(_markNeedsRebuild);
     }
     if (oldWidget.signal2 != widget.signal2) {
-      oldWidget.signal2.removeListener(_onChanged);
-      widget.signal2.addListener(_onChanged);
+      oldWidget.signal2.removeListener(_markNeedsRebuild);
+      widget.signal2.addListener(_markNeedsRebuild);
     }
     if (oldWidget.signal3 != widget.signal3) {
-      oldWidget.signal3.removeListener(_onChanged);
-      widget.signal3.addListener(_onChanged);
+      oldWidget.signal3.removeListener(_markNeedsRebuild);
+      widget.signal3.addListener(_markNeedsRebuild);
     }
   }
 
   @override
   void dispose() {
-    widget.signal1.removeListener(_onChanged);
-    widget.signal2.removeListener(_onChanged);
-    widget.signal3.removeListener(_onChanged);
+    widget.signal1.removeListener(_markNeedsRebuild);
+    widget.signal2.removeListener(_markNeedsRebuild);
+    widget.signal3.removeListener(_markNeedsRebuild);
     super.dispose();
   }
-
-  void _onChanged() => setState(() {});
 
   @override
   Widget build(BuildContext context) {
@@ -293,10 +316,13 @@ class _SignalBuilder3State<A, B, C> extends State<SignalBuilder3<A, B, C>> {
   }
 }
 
-/// A widget that selects a portion of a signal's value.
+/// A widget that builds from one part of a signal's value.
 ///
-/// Only rebuilds when the selected portion changes.
+/// It only rebuilds when [selector]'s result changes (`==`, or [equals] when
+/// given). The selector may change between builds (say, a different index):
+/// the part is always taken with the current one.
 class SignalSelector<T, R> extends StatefulWidget {
+  /// Creates a widget that builds from `selector(signal.value)`.
   const SignalSelector({
     super.key,
     required this.signal,
@@ -306,24 +332,37 @@ class SignalSelector<T, R> extends StatefulWidget {
     this.child,
   });
 
+  /// The signal to listen to.
   final ValueListenable<T> signal;
+
+  /// Picks the part of the value this widget builds from.
   final R Function(T value) selector;
+
+  /// Builds the widget from the selected part.
   final Widget Function(BuildContext context, R selected, Widget? child)
   builder;
+
+  /// Whether two selected parts count as the same (default `==`).
   final bool Function(R previous, R current)? equals;
+
+  /// Optional child widget that doesn't depend on the selected part.
   final Widget? child;
 
   @override
   State<SignalSelector<T, R>> createState() => _SignalSelectorState<T, R>();
 }
 
-class _SignalSelectorState<T, R> extends State<SignalSelector<T, R>> {
-  late R _selectedValue;
+class _SignalSelectorState<T, R> extends State<SignalSelector<T, R>>
+    with _RebuildOnNotify {
+  /// The part shown by the last build.
+  late R _selected;
+
+  R _select() => widget.selector(widget.signal.value);
 
   @override
   void initState() {
     super.initState();
-    _selectedValue = widget.selector(widget.signal.value);
+    _selected = _select();
     widget.signal.addListener(_onSignalChanged);
   }
 
@@ -332,7 +371,6 @@ class _SignalSelectorState<T, R> extends State<SignalSelector<T, R>> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.signal != widget.signal) {
       oldWidget.signal.removeListener(_onSignalChanged);
-      _selectedValue = widget.selector(widget.signal.value);
       widget.signal.addListener(_onSignalChanged);
     }
   }
@@ -344,18 +382,15 @@ class _SignalSelectorState<T, R> extends State<SignalSelector<T, R>> {
   }
 
   void _onSignalChanged() {
-    final newSelected = widget.selector(widget.signal.value);
-    final equals = widget.equals ?? (a, b) => a == b;
-
-    if (!equals(_selectedValue, newSelected)) {
-      setState(() {
-        _selectedValue = newSelected;
-      });
-    }
+    final next = _select();
+    final equals = widget.equals;
+    final same = equals == null ? _selected == next : equals(_selected, next);
+    if (!same) _markNeedsRebuild();
   }
 
   @override
   Widget build(BuildContext context) {
-    return widget.builder(context, _selectedValue, widget.child);
+    _selected = _select();
+    return widget.builder(context, _selected, widget.child);
   }
 }

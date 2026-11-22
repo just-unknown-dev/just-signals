@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:just_signals/just_signals.dart';
 
@@ -8,8 +8,8 @@ void main() {
       final count = Signal(0);
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: SignalBuilder<int>(
+        _App(
+          child: SignalBuilder<int>(
             signal: count,
             builder: (_, value, _) => Text('Count: $value'),
           ),
@@ -29,8 +29,8 @@ void main() {
       int childBuilds = 0;
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: SignalBuilder<int>(
+        _App(
+          child: SignalBuilder<int>(
             signal: count,
             child: Builder(
               builder: (_) {
@@ -61,12 +61,12 @@ void main() {
       currentSignal = signal1;
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: StatefulBuilder(
+        _App(
+          child: StatefulBuilder(
             builder: (context, setState) => SignalBuilder<int>(
               signal: currentSignal,
-              builder: (_, value, _) => TextButton(
-                onPressed: () => setState(() => currentSignal = signal2),
+              builder: (_, value, _) => GestureDetector(
+                onTap: () => setState(() => currentSignal = signal2),
                 child: Text('Value: $value'),
               ),
             ),
@@ -77,7 +77,7 @@ void main() {
       expect(find.text('Value: 0'), findsOneWidget);
 
       // Tap to switch signal
-      await tester.tap(find.byType(TextButton));
+      await tester.tap(find.byType(GestureDetector));
       await tester.pump();
 
       expect(find.text('Value: 100'), findsOneWidget);
@@ -90,8 +90,8 @@ void main() {
       final b = Signal(2);
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: SignalConsumer(
+        _App(
+          child: SignalConsumer(
             signals: [a, b],
             builder: (_, _) => Text('Sum: ${a.value + b.value}'),
           ),
@@ -118,8 +118,8 @@ void main() {
       final last = Signal('Doe');
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: SignalBuilder2<String, String>(
+        _App(
+          child: SignalBuilder2<String, String>(
             signal1: first,
             signal2: last,
             builder: (_, f, l, _) => Text('$f $l'),
@@ -142,8 +142,8 @@ void main() {
       int buildCount = 0;
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: SignalSelector<User, String>(
+        _App(
+          child: SignalSelector<User, String>(
             signal: user,
             selector: (u) => u.name,
             builder: (_, name, _) {
@@ -175,8 +175,8 @@ void main() {
       late SignalScope scope;
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: SignalScopeWidget(
+        _App(
+          child: SignalScopeWidget(
             child: Builder(
               builder: (context) {
                 scope = SignalScopeWidget.require(context);
@@ -190,7 +190,7 @@ void main() {
       expect(scope.isDisposed, false);
 
       // Replace with empty widget
-      await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+      await tester.pumpWidget(const _App(child: SizedBox()));
 
       expect(scope.isDisposed, true);
     });
@@ -202,8 +202,8 @@ void main() {
       bool disposed = false;
 
       await tester.pumpWidget(
-        MaterialApp(
-          home: SignalProvider<int>(
+        _App(
+          child: SignalProvider<int>(
             create: (_) => Signal(0),
             dispose: (signal) => disposed = true,
             builder: (_, signal) {
@@ -225,7 +225,7 @@ void main() {
       expect(find.text('10'), findsOneWidget);
 
       // Unmount
-      await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+      await tester.pumpWidget(const _App(child: SizedBox()));
 
       expect(disposed, true);
     });
@@ -236,4 +236,15 @@ class User {
   const User(this.name, this.age);
   final String name;
   final int age;
+}
+
+/// Gives the tested widgets a text direction, without Material.
+class _App extends StatelessWidget {
+  const _App({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) =>
+      Directionality(textDirection: TextDirection.ltr, child: child);
 }

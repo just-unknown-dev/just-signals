@@ -1,55 +1,65 @@
 library;
 
-import 'signal.dart';
-import 'computed.dart';
+import 'package:flutter/foundation.dart';
 
-/// A selector that derives a subset of data from a signal.
-///
-/// Selectors prevent unnecessary rebuilds by only notifying when
-/// the selected portion of data changes, not the entire signal.
-///
-/// ```dart
-/// final user = Signal(User(name: 'John', age: 30));
-/// final name = user.select((u) => u.name);
-///
-/// // Only rebuilds when name changes, not age
-/// SignalBuilder(signal: name, builder: (_, name, __) => Text(name));
-/// ```
-class Selector<T, R> extends Computed<R> {
-  Selector(
-    Signal<T> source,
-    R Function(T value) selector, {
-    this.equals,
-    String? debugLabel,
-  }) : super(
-         () => selector(source.value),
-         debugLabel: debugLabel ?? 'Selector<$T, $R>',
-       );
+import 'reactive.dart';
 
-  /// Custom equality function for comparing selected values.
-  final bool Function(R previous, R current)? equals;
-}
-
-/// Extension for creating selectors from signals.
-extension SignalSelectorExtension<T> on Signal<T> {
-  /// Creates a selector that derives a value from this signal.
+/// Derives computed values from a signal or a computed.
+extension SignalSelectExtension<T> on ReadonlySignal<T> {
+  /// A computed holding one part of this value.
   ///
-  /// The selector only notifies when the derived value changes.
-  Computed<R> select<R>(R Function(T value) selector, {String? debugLabel}) {
-    return Computed(() => selector(value), debugLabel: debugLabel);
-  }
+  /// It only tells its dependents when that part changes (`==`, or
+  /// [equals] when given), not on every change of this value.
+  ///
+  /// ```dart
+  /// final user = Signal(User(name: 'John', age: 30));
+  /// final name = user.select((u) => u.name);
+  /// // Widgets and effects reading name ignore age changes.
+  /// ```
+  Computed<R> select<R>(
+    R Function(T value) selector, {
+    bool Function(R previous, R next)? equals,
+    String? debugLabel,
+  }) => Computed(
+    () => selector(value),
+    equals: equals,
+    debugLabel: debugLabel ?? 'Select<$T, $R>',
+  );
 
-  /// Creates multiple selectors at once.
-  List<Computed<dynamic>> selectMany(
-    List<dynamic Function(T value)> selectors,
-  ) {
-    return selectors
-        .map((selector) => Computed(() => selector(value)))
-        .toList();
-  }
+  /// One [select] per function in [selectors].
+  List<Computed<Object?>> selectMany(
+    List<Object? Function(T value)> selectors,
+  ) => [for (final selector in selectors) select(selector)];
 }
 
-/// A multi-signal selector that combines values from multiple signals.
+/// List helpers for a signal or computed holding a list.
+extension ListSignalExtension<T> on ReadonlySignal<List<T>> {
+  /// A computed list of the items that pass [test].
+  ///
+  /// It only tells its dependents when the filtered items change.
+  Computed<List<T>> whereItems(
+    bool Function(T item) test, {
+    String? debugLabel,
+  }) => Computed(
+    () => value.where(test).toList(growable: false),
+    equals: listEquals,
+    debugLabel: debugLabel ?? 'WhereItems<$T>',
+  );
+
+  /// A computed list of [mapper] applied to every item.
+  ///
+  /// It only tells its dependents when the mapped items change.
+  Computed<List<R>> mapItems<R>(
+    R Function(T item) mapper, {
+    String? debugLabel,
+  }) => Computed(
+    () => value.map(mapper).toList(growable: false),
+    equals: listEquals,
+    debugLabel: debugLabel ?? 'MapItems<$T, $R>',
+  );
+}
+
+/// A computed value combining two signals.
 ///
 /// ```dart
 /// final firstName = Signal('John');
@@ -62,74 +72,48 @@ extension SignalSelectorExtension<T> on Signal<T> {
 /// );
 /// ```
 Computed<R> combine2<A, B, R>(
-  Signal<A> a,
-  Signal<B> b,
+  ReadonlySignal<A> a,
+  ReadonlySignal<B> b,
   R Function(A a, B b) combiner, {
   String? debugLabel,
-}) {
-  return Computed(
-    () => combiner(a.value, b.value),
-    debugLabel: debugLabel ?? 'Combine2<$R>',
-  );
-}
+}) => Computed(
+  () => combiner(a.value, b.value),
+  debugLabel: debugLabel ?? 'Combine2<$R>',
+);
 
-/// Combines three signals.
+/// A computed value combining three signals.
 Computed<R> combine3<A, B, C, R>(
-  Signal<A> a,
-  Signal<B> b,
-  Signal<C> c,
+  ReadonlySignal<A> a,
+  ReadonlySignal<B> b,
+  ReadonlySignal<C> c,
   R Function(A a, B b, C c) combiner, {
   String? debugLabel,
-}) {
-  return Computed(
-    () => combiner(a.value, b.value, c.value),
-    debugLabel: debugLabel ?? 'Combine3<$R>',
-  );
-}
+}) => Computed(
+  () => combiner(a.value, b.value, c.value),
+  debugLabel: debugLabel ?? 'Combine3<$R>',
+);
 
-/// Combines four signals.
+/// A computed value combining four signals.
 Computed<R> combine4<A, B, C, D, R>(
-  Signal<A> a,
-  Signal<B> b,
-  Signal<C> c,
-  Signal<D> d,
+  ReadonlySignal<A> a,
+  ReadonlySignal<B> b,
+  ReadonlySignal<C> c,
+  ReadonlySignal<D> d,
   R Function(A a, B b, C c, D d) combiner, {
   String? debugLabel,
-}) {
-  return Computed(
-    () => combiner(a.value, b.value, c.value, d.value),
-    debugLabel: debugLabel ?? 'Combine4<$R>',
-  );
-}
+}) => Computed(
+  () => combiner(a.value, b.value, c.value, d.value),
+  debugLabel: debugLabel ?? 'Combine4<$R>',
+);
 
-/// Combines a list of signals of the same type.
-Computed<List<T>> combineAll<T>(List<Signal<T>> signals, {String? debugLabel}) {
-  return Computed(
-    () => signals.map((s) => s.value).toList(),
-    debugLabel: debugLabel ?? 'CombineAll<$T>',
-  );
-}
-
-/// Creates a computed that filters a list signal.
-Computed<List<T>> where<T>(
-  Signal<List<T>> source,
-  bool Function(T item) predicate, {
+/// A computed list of the values of [signals], in order.
+///
+/// It only tells its dependents when one of the values changes.
+Computed<List<T>> combineAll<T>(
+  List<ReadonlySignal<T>> signals, {
   String? debugLabel,
-}) {
-  return Computed(
-    () => source.value.where(predicate).toList(),
-    debugLabel: debugLabel ?? 'Where<$T>',
-  );
-}
-
-/// Creates a computed that maps a list signal.
-Computed<List<R>> map<T, R>(
-  Signal<List<T>> source,
-  R Function(T item) mapper, {
-  String? debugLabel,
-}) {
-  return Computed(
-    () => source.value.map(mapper).toList(),
-    debugLabel: debugLabel ?? 'Map<$T, $R>',
-  );
-}
+}) => Computed(
+  () => [for (final s in signals) s.value],
+  equals: listEquals,
+  debugLabel: debugLabel ?? 'CombineAll<$T>',
+);

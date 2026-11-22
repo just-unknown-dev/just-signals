@@ -1,48 +1,54 @@
-library;
+part of 'reactive.dart';
 
-import 'signal.dart';
-import 'computed.dart';
-import 'effect.dart';
-
-/// A scope for managing signal lifecycle and automatic cleanup.
+/// Owns signals, computed values and effects, and disposes them together.
 ///
-/// SignalScope provides hierarchical disposal - when a scope is disposed,
-/// all signals, computed values, and effects created within it are also disposed.
+/// Everything created inside [run] is registered with the scope. Disposing
+/// the scope disposes its child scopes, then its effects, computed values
+/// and signals.
 ///
 /// ```dart
 /// final scope = SignalScope();
-/// SignalScope.runInScope(scope, () {
+/// scope.run(() {
 ///   final count = Signal(0); // Registered with scope
 ///   final doubled = Computed(() => count.value * 2); // Registered with scope
+///   Effect(() => print(doubled.value)); // Registered with scope
 /// });
-/// scope.dispose(); // Disposes count and doubled
+/// scope.dispose(); // Disposes all three
 /// ```
 class SignalScope {
+  /// Creates a scope, as a child of [parent] when given.
   SignalScope({this.parent, String? debugLabel})
-    : _debugLabel = debugLabel ?? 'SignalScope';
+    : _debugLabel = debugLabel ?? 'SignalScope' {
+    final parent = this.parent;
+    if (parent != null) {
+      if (parent._isDisposed) {
+        throw StateError('Cannot create a child of a disposed scope');
+      }
+      parent._children.add(this);
+    }
+  }
 
-  /// The parent scope, if any.
+  /// The parent scope, if any. Disposing it disposes this one.
   final SignalScope? parent;
   final String _debugLabel;
 
-  final Set<Signal<dynamic>> _signals = {};
-  final Set<Computed<dynamic>> _computeds = {};
-  final Set<Effect> _effects = {};
-  final Set<SignalScope> _children = {};
+  final Set<Signal<Object?>> _signals = LinkedHashSet.identity();
+  final Set<Computed<Object?>> _computeds = LinkedHashSet.identity();
+  final Set<Effect> _effects = LinkedHashSet.identity();
+  final Set<SignalScope> _children = LinkedHashSet.identity();
 
   bool _isDisposed = false;
 
-  /// The current active scope for automatic registration.
+  /// The scope whose [run] is in progress.
   static SignalScope? _current;
 
-  /// Gets the current active scope.
+  /// The scope whose [run] is in progress, if any.
   static SignalScope? get current => _current;
 
-  /// Runs a function within this scope.
-  ///
-  /// All signals, computeds, and effects created during execution
-  /// will be registered with this scope.
+  /// Runs [fn] with this as the [current] scope, so the signals, computed
+  /// values and effects it creates are registered here.
   T run<T>(T Function() fn) {
+    if (_isDisposed) throw StateError('Cannot run in a disposed scope');
     final previous = _current;
     _current = this;
     try {
@@ -52,81 +58,96 @@ class SignalScope {
     }
   }
 
-  /// Static helper to run a function in a scope.
-  static T runInScope<T>(SignalScope scope, T Function() fn) {
-    return scope.run(fn);
-  }
+  /// Runs [fn] in [scope]. Same as `scope.run(fn)`.
+  static T runInScope<T>(SignalScope scope, T Function() fn) => scope.run(fn);
 
-  /// Creates a child scope.
-  SignalScope createChild({String? debugLabel}) {
-    final child = SignalScope(parent: this, debugLabel: debugLabel);
-    _children.add(child);
-    return child;
-  }
+  /// Creates a child scope, disposed along with this one.
+  SignalScope createChild({String? debugLabel}) =>
+      SignalScope(parent: this, debugLabel: debugLabel);
 
-  /// Registers a signal with this scope.
+  /// Registers a [Signal], [Computed] or [Effect] with this scope, taking it
+  /// out of the scope it belonged to before.
   void register(Object item) {
     if (_isDisposed) {
       throw StateError('Cannot register to disposed scope');
     }
-
-    if (item is Signal) {
-      _signals.add(item);
-    } else if (item is Computed) {
-      _computeds.add(item);
-    } else if (item is Effect) {
-      _effects.add(item);
+    switch (item) {
+      case Effect():
+        if (item._owner != this) item._owner?._forget(item);
+        item._owner = this;
+        _effects.add(item);
+      case Computed<Object?>():
+        if (item._owner != this) item._owner?._forget(item);
+        item._owner = this;
+        _computeds.add(item);
+      case Signal<Object?>():
+        if (item._owner != this) item._owner?._forget(item);
+        item._owner = this;
+        _signals.add(item);
+      default:
+        throw ArgumentError.value(
+          item,
+          'item',
+          'Only a Signal, Computed or Effect can be registered',
+        );
     }
   }
 
-  /// Unregisters an item from this scope.
+  /// Takes [item] out of this scope without disposing it.
   void unregister(Object item) {
-    if (item is Signal) {
-      _signals.remove(item);
-    } else if (item is Computed) {
-      _computeds.remove(item);
-    } else if (item is Effect) {
-      _effects.remove(item);
+    _forget(item);
+    switch (item) {
+      case Effect() when item._owner == this:
+        item._owner = null;
+      case ReadonlySignal<Object?>() when item._owner == this:
+        item._owner = null;
     }
   }
 
-  /// Disposes all items in this scope and child scopes.
+  void _forget(Object item) {
+    switch (item) {
+      case Effect():
+        _effects.remove(item);
+      case Computed<Object?>():
+        _computeds.remove(item);
+      case Signal<Object?>():
+        _signals.remove(item);
+    }
+  }
+
+  /// Disposes everything in this scope and its child scopes.
   void dispose() {
     if (_isDisposed) return;
     _isDisposed = true;
 
-    // Dispose children first
-    for (final child in _children) {
+    for (final child in _children.toList(growable: false)) {
       child.dispose();
     }
     _children.clear();
 
-    // Dispose effects first (they might reference signals/computeds)
-    for (final effect in _effects) {
+    // Effects first: they read the computed values and signals.
+    for (final effect in _effects.toList(growable: false)) {
       effect.dispose();
     }
     _effects.clear();
 
-    // Then computeds
-    for (final computed in _computeds) {
+    for (final computed in _computeds.toList(growable: false)) {
       computed.dispose();
     }
     _computeds.clear();
 
-    // Finally signals
-    for (final signal in _signals) {
+    for (final signal in _signals.toList(growable: false)) {
       signal.dispose();
     }
     _signals.clear();
 
-    // Remove from parent
     parent?._children.remove(this);
   }
 
   /// Whether this scope has been disposed.
   bool get isDisposed => _isDisposed;
 
-  /// The number of items registered in this scope.
+  /// How many signals, computed values and effects are registered here.
   int get itemCount => _signals.length + _computeds.length + _effects.length;
 
   @override
@@ -134,7 +155,7 @@ class SignalScope {
       '$_debugLabel(signals: ${_signals.length}, computed: ${_computeds.length}, effects: ${_effects.length})';
 }
 
-/// Creates and runs code within a new scope, returning the scope.
+/// Creates a scope, runs [fn] in it and returns the scope.
 ///
 /// ```dart
 /// final scope = scoped(() {

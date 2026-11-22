@@ -1,13 +1,18 @@
-library;
+part of 'reactive.dart';
 
-import 'package:flutter/foundation.dart';
-
-import 'signal.dart';
-
-/// A computed signal that derives its value from other signals.
+/// A value derived from other signals, recomputed only when needed.
 ///
-/// Computed signals are lazy - they only recompute when accessed after
-/// their dependencies change. The result is cached until invalidated.
+/// A computed is lazy: it runs the first time its [value] is read, and again
+/// only when a signal it read has changed since. When the new result equals
+/// the old one (`==`, or [equals] when given), nothing that depends on the
+/// computed is told, so widgets and effects downstream stay put.
+///
+/// If the computation throws, the error is kept and thrown again on every
+/// read until one of its sources changes.
+///
+/// While nothing listens to it, a computed holds no subscriptions, so it can
+/// be garbage collected like any other object. Disposing it is still the
+/// tidy thing to do.
 ///
 /// ```dart
 /// final firstName = Signal('John');
@@ -18,147 +23,212 @@ import 'signal.dart';
 /// firstName.value = 'Jane';
 /// print(fullName.value); // 'Jane Doe'
 /// ```
-class Computed<T> implements ValueListenable<T> {
-  /// Creates a computed signal with the given computation function.
-  Computed(this._compute, {String? debugLabel})
-    : _debugLabel = debugLabel ?? 'Computed<$T>' {
-    _initialize();
-  }
+class Computed<T> extends ReadonlySignal<T> with _Target {
+  /// Creates a computed signal from [compute].
+  ///
+  /// [equals] decides whether a new result counts as a change; it defaults
+  /// to `==`.
+  Computed(
+    this._compute, {
+    bool Function(T previous, T next)? equals,
+    String? debugLabel,
+  }) : _equals = equals,
+       super._(debugLabel ?? 'Computed<$T>');
 
   final T Function() _compute;
-  final String _debugLabel;
+  final bool Function(T previous, T next)? _equals;
 
-  T? _cachedValue;
-  bool _isDirty = true;
-  bool _isComputing = false;
-  Set<Signal<dynamic>> _dependencies = {};
-  final Set<VoidCallback> _listeners = {};
+  T? _cached;
+  bool _hasValue = false;
+  Object? _error;
+  StackTrace? _errorStack;
 
-  void _initialize() {
+  int _flags = _dirty;
+
+  /// The [_globalVersion] at the last check.
+  int _checkedAt = -1;
+
+  /// A source may have changed since the last check.
+  static const int _stale = 1;
+
+  /// Dependents were already told about this round's change.
+  static const int _notified = 2;
+
+  /// The computation is running.
+  static const int _computing = 4;
+
+  /// Must recompute: never ran, or [invalidate] was called.
+  static const int _dirty = 8;
+
+  /// The computed value, brought up to date first.
+  ///
+  /// Reading it inside another [Computed] or an [Effect] records a
+  /// dependency on this computed.
+  @override
+  T get value {
+    _refresh();
+    _trackRead();
+    final error = _error;
+    if (error != null) Error.throwWithStackTrace(error, _errorStack!);
+    return _cached as T;
+  }
+
+  /// Makes sure the cached value is current, recomputing only if a source
+  /// really changed. Errors from the computation are cached, not thrown.
+  void _refresh() {
+    _flags &= ~_notified;
+    if (_flags & _computing != 0) {
+      throw StateError('Circular dependency detected in $_debugLabel');
+    }
+    if (_flags & _dirty == 0) {
+      if (_isObserved) {
+        // Subscribed: a source would have marked this stale.
+        if (_flags & _stale == 0) return;
+      } else if (_checkedAt == _globalVersion) {
+        // Not subscribed, but no signal anywhere has changed since.
+        return;
+      }
+      if (!_sourcesChanged()) {
+        _flags &= ~_stale;
+        _checkedAt = _globalVersion;
+        return;
+      }
+    }
     _recompute();
   }
 
-  /// Recomputes the value and sets up dependency tracking.
   void _recompute() {
-    if (_isComputing) {
-      throw StateError('Circular dependency detected in $_debugLabel');
-    }
-
-    _isComputing = true;
-
-    // Clean up old dependencies
-    for (final dep in _dependencies) {
-      dep.removeListener(_onDependencyChanged);
-    }
-
-    // Track new dependencies
-    Signal.startTracking();
+    _flags |= _computing;
+    final previous = _startTracking();
+    T? next;
+    Object? error;
+    StackTrace? stack;
     try {
-      _cachedValue = _compute();
-      _isDirty = false;
+      next = _compute();
+    } catch (e, s) {
+      error = e;
+      stack = s;
     } finally {
-      _dependencies = Signal.stopTracking();
-      _isComputing = false;
+      _flags &= ~(_computing | _stale | _dirty);
+      _checkedAt = _globalVersion;
+      _endTracking(previous, subscribe: _isObserved);
     }
-
-    // Subscribe to new dependencies
-    for (final dep in _dependencies) {
-      dep.addListener(_onDependencyChanged);
+    if (error != null) {
+      _error = error;
+      _errorStack = stack;
+      _cached = null;
+      _hasValue = false;
+      _version++;
+      return;
     }
+    final result = next as T;
+    if (_hasValue && _isEqual(_cached as T, result)) return;
+    _cached = result;
+    _hasValue = true;
+    _error = null;
+    _errorStack = null;
+    _version++;
   }
 
-  void _onDependencyChanged() {
-    if (!_isDirty) {
-      _isDirty = true;
-      _notifyListeners();
-    }
+  bool _isEqual(T previous, T next) {
+    final equals = _equals;
+    return equals == null ? previous == next : equals(previous, next);
   }
 
-  /// The current computed value.
+  @override
+  void _notify() {
+    if (_flags & _notified != 0) return;
+    _flags |= _stale | _notified;
+    _notifyTargets();
+    _queueListeners();
+  }
+
+  @override
+  void _onFirstObserver() {
+    // Changes made while unwatched were never announced.
+    _flags = (_flags | _stale) & ~_notified;
+    _subscribeAll();
+  }
+
+  @override
+  void _onLastObserverGone() {
+    _unsubscribeAll();
+  }
+
+  @override
+  void _prepareForListeners() {
+    _refresh();
+  }
+
+  /// Forces a recomputation, and tells dependents if the result differs.
   ///
-  /// The value is lazily computed and cached. It only recomputes
-  /// when dependencies have changed since the last access.
-  @override
-  T get value {
-    // Record access for nested computed signals
-    if (Signal.isTracking) {
-      // Register our dependencies as transitive dependencies
-      for (final dep in _dependencies) {
-        dep.value; // This records the access
-      }
-    }
-
-    if (_isDirty) {
-      _recompute();
-    }
-    return _cachedValue as T;
-  }
-
-  /// Forces a recomputation on next access.
+  /// Use it when the computation reads something that is not a signal.
   void invalidate() {
-    _isDirty = true;
-  }
-
-  @override
-  void addListener(VoidCallback listener) {
-    _listeners.add(listener);
-  }
-
-  @override
-  void removeListener(VoidCallback listener) {
-    _listeners.remove(listener);
-  }
-
-  void _notifyListeners() {
-    for (final listener in List.from(_listeners)) {
-      if (_listeners.contains(listener)) {
-        listener();
-      }
+    _flags = (_flags | _dirty) & ~_notified;
+    _globalVersion++;
+    _startBatch();
+    try {
+      _notify();
+    } finally {
+      _endBatch();
     }
   }
 
-  /// Whether this computed has any listeners.
-  bool get hasListeners => _listeners.isNotEmpty;
+  /// The signals and computed values read by the last computation.
+  Iterable<ReadonlySignal<Object?>> get dependencies => _sources.keys;
 
-  /// The signals this computed depends on.
-  Iterable<Signal<dynamic>> get dependencies => _dependencies;
-
-  /// Disposes this computed and cleans up dependencies.
+  /// Drops listeners, dependents and subscriptions.
+  ///
+  /// A later read computes again, as if newly created.
+  @override
   void dispose() {
-    for (final dep in _dependencies) {
-      dep.removeListener(_onDependencyChanged);
-    }
-    _dependencies.clear();
-    _listeners.clear();
+    // Unsubscribes too, through _onLastObserverGone, if anything watched.
+    super.dispose();
+    _sources = const <ReadonlySignal<Object?>, int>{};
+    _flags = _dirty;
+    _cached = null;
+    _hasValue = false;
+    _error = null;
+    _errorStack = null;
   }
 
   @override
-  String toString() => '$_debugLabel($_cachedValue)';
+  String toString() {
+    if (_error != null) return '$_debugLabel(error: $_error)';
+    return _hasValue
+        ? '$_debugLabel($_cached)'
+        : '$_debugLabel(<not computed>)';
+  }
 }
 
 /// Creates a computed signal with the given computation.
 ///
 /// Shorthand for `Computed(compute)`.
-Computed<T> computed<T>(T Function() compute, {String? debugLabel}) =>
-    Computed(compute, debugLabel: debugLabel);
+Computed<T> computed<T>(
+  T Function() compute, {
+  bool Function(T previous, T next)? equals,
+  String? debugLabel,
+}) => Computed(compute, equals: equals, debugLabel: debugLabel);
 
 /// A computed that can be written to, updating its source signals.
 ///
 /// ```dart
 /// final celsius = Signal(0.0);
 /// final fahrenheit = WritableComputed(
-///   read: () => celsius.value * 9/5 + 32,
-///   write: (f) => celsius.value = (f - 32) * 5/9,
+///   read: () => celsius.value * 9 / 5 + 32,
+///   write: (f) => celsius.value = (f - 32) * 5 / 9,
 /// );
 ///
 /// fahrenheit.value = 212; // Sets celsius to 100
 /// ```
 class WritableComputed<T> extends Computed<T> {
+  /// Creates a computed that reads with [read] and writes with [write].
   WritableComputed({
     required T Function() read,
     required this.write,
-    String? debugLabel,
-  }) : super(read, debugLabel: debugLabel);
+    super.equals,
+    super.debugLabel,
+  }) : super(read);
 
   /// The function to call when setting the value.
   final void Function(T value) write;

@@ -1,13 +1,13 @@
-library;
+part of 'reactive.dart';
 
-import 'signal.dart';
-import 'scope.dart';
-
-/// A side effect that runs when its tracked signals change.
+/// A side effect that re-runs when the signals it read change.
 ///
-/// Effects automatically track which signals they access and re-run
-/// when any of those signals change. They support cleanup functions
-/// for disposing resources.
+/// An effect records which signals and computed values it reads, and runs
+/// again after any of them changes. Inside a [batch] it runs once, when the
+/// batch ends. Its function can return a cleanup, called before the next run
+/// and on [dispose].
+///
+/// Signals the effect writes while it runs do not make it run again.
 ///
 /// ```dart
 /// final count = Signal(0);
@@ -20,127 +20,157 @@ import 'scope.dart';
 /// count.value = 1; // Prints 'Cleaning up' then 'Count is: 1'
 /// effect.dispose(); // Prints 'Cleaning up'
 /// ```
-class Effect {
-  /// Creates an effect with the given side effect function.
+class Effect with _Target implements _Job {
+  /// Creates an effect from [fn].
   ///
-  /// The effect runs immediately and then re-runs when dependencies change.
-  /// The function can optionally return a cleanup function.
-  Effect(this._effect, {String? debugLabel, bool immediate = true})
+  /// With [immediate] (the default) it runs at once and starts tracking.
+  /// Without it, nothing is tracked until the first [trigger].
+  ///
+  /// Inside [SignalScope.run] the effect is registered with that scope.
+  Effect(this._fn, {String? debugLabel, bool immediate = true})
     : _debugLabel = debugLabel ?? 'Effect' {
-    SignalScope.current?.register(this);
-    if (immediate) {
-      _run();
-    }
+    SignalScope._current?.register(this);
+    if (immediate) _run();
   }
 
-  final void Function()? Function() _effect;
+  final void Function()? Function() _fn;
   final String _debugLabel;
 
   void Function()? _cleanup;
-  Set<Signal<dynamic>> _dependencies = {};
   bool _isDisposed = false;
   bool _isRunning = false;
+  bool _isQueued = false;
+  bool _isPaused = false;
+  bool _missedWhilePaused = false;
 
-  /// Runs the effect and tracks dependencies.
-  void _run() {
-    if (_isDisposed || _isRunning) return;
+  /// The scope this belongs to, if any.
+  SignalScope? _owner;
 
-    _isRunning = true;
-
-    // Run cleanup from previous execution
-    _runCleanup();
-
-    // Clean up old dependencies
-    for (final dep in _dependencies) {
-      dep.removeListener(_onDependencyChanged);
+  @override
+  void _notify() {
+    if (_isDisposed || _isRunning || _isQueued) return;
+    if (_isPaused) {
+      _missedWhilePaused = true;
+      return;
     }
-
-    // Track new dependencies
-    Signal.startTracking();
-    try {
-      _cleanup = _effect();
-    } finally {
-      _dependencies = Signal.stopTracking();
-      _isRunning = false;
-    }
-
-    // Subscribe to new dependencies
-    for (final dep in _dependencies) {
-      dep.addListener(_onDependencyChanged);
-    }
+    _isQueued = true;
+    _pending.add(this);
   }
 
-  void _onDependencyChanged() {
-    if (!_isDisposed) {
-      _run();
+  @override
+  void _runJob() {
+    _isQueued = false;
+    if (_isDisposed) return;
+    if (_isPaused) {
+      _missedWhilePaused = true;
+      return;
+    }
+    if (_sourcesChanged()) _run();
+  }
+
+  @override
+  void _dropJob() {
+    _isQueued = false;
+  }
+
+  /// Runs the effect, tracking what it reads. Writes it makes are announced
+  /// after it has finished.
+  void _run() {
+    if (_isDisposed || _isRunning) return;
+    _isRunning = true;
+    _startBatch();
+    try {
+      _runCleanup();
+      final previous = _startTracking();
+      void Function()? cleanup;
+      try {
+        cleanup = _fn();
+      } finally {
+        _isRunning = false;
+        // Disposed by its own function: dispose() already unsubscribed.
+        _endTracking(previous, subscribe: !_isDisposed);
+        if (_isDisposed) _sources = const <ReadonlySignal<Object?>, int>{};
+      }
+      if (_isDisposed) {
+        _cleanup = cleanup;
+        _runCleanup();
+      } else {
+        _cleanup = cleanup;
+      }
+    } finally {
+      _endBatch();
     }
   }
 
   void _runCleanup() {
-    if (_cleanup != null) {
-      try {
-        _cleanup!();
-      } catch (e) {
-        // Ignore cleanup errors but could log in debug mode
-      }
-      _cleanup = null;
+    final cleanup = _cleanup;
+    if (cleanup == null) return;
+    _cleanup = null;
+    try {
+      cleanup();
+    } catch (error, stack) {
+      _reportError(error, stack, 'while running the cleanup of $_debugLabel');
     }
   }
 
-  /// Manually triggers the effect to re-run.
+  /// Runs the effect now, whether or not anything changed (even if paused).
   void trigger() {
     _run();
   }
 
-  /// Pauses the effect from responding to changes.
+  /// Stops reacting to changes until [resume].
   void pause() {
-    for (final dep in _dependencies) {
-      dep.removeListener(_onDependencyChanged);
-    }
+    _isPaused = true;
   }
 
-  /// Resumes the effect after being paused.
+  /// Starts reacting again, running once if something changed while paused.
   void resume() {
-    for (final dep in _dependencies) {
-      dep.addListener(_onDependencyChanged);
+    if (!_isPaused) return;
+    _isPaused = false;
+    if (!_missedWhilePaused || _isDisposed) return;
+    _missedWhilePaused = false;
+    _startBatch();
+    try {
+      _notify();
+    } finally {
+      _endBatch();
     }
   }
 
-  /// Disposes this effect and runs cleanup.
+  /// Whether [pause] is in force.
+  bool get isPaused => _isPaused;
+
+  /// Stops the effect for good and runs its cleanup.
   void dispose() {
     if (_isDisposed) return;
     _isDisposed = true;
-
     _runCleanup();
-
-    for (final dep in _dependencies) {
-      dep.removeListener(_onDependencyChanged);
-    }
-    _dependencies.clear();
-
-    SignalScope.current?.unregister(this);
+    _unsubscribeAll();
+    if (!_isRunning) _sources = const <ReadonlySignal<Object?>, int>{};
+    _owner?._forget(this);
+    _owner = null;
   }
 
   /// Whether this effect has been disposed.
   bool get isDisposed => _isDisposed;
 
-  /// The signals this effect depends on.
-  Iterable<Signal<dynamic>> get dependencies => _dependencies;
+  /// The signals and computed values read by the last run.
+  Iterable<ReadonlySignal<Object?>> get dependencies => _sources.keys;
 
   @override
-  String toString() => '$_debugLabel(deps: ${_dependencies.length})';
+  String toString() => '$_debugLabel(deps: ${_sources.length})';
 }
 
 /// Creates an effect that runs the given function.
 ///
-/// Shorthand for `Effect(effect)`.
+/// Shorthand for `Effect(fn)`.
 Effect effect(
   void Function()? Function() fn, {
   String? debugLabel,
   bool immediate = true,
 }) => Effect(fn, debugLabel: debugLabel, immediate: immediate);
 
-/// Creates an effect from a simple void function (no cleanup).
+/// Creates an effect from a function that needs no cleanup.
 ///
 /// ```dart
 /// watch(() => print('Count: ${count.value}'));
@@ -150,50 +180,42 @@ Effect watch(void Function() fn, {String? debugLabel}) => Effect(() {
   return null;
 }, debugLabel: debugLabel);
 
-/// Creates a one-time effect that disposes itself after running.
+/// Creates an effect that calls [callback] when the result of [selector]
+/// changes.
 ///
-/// Useful for reactions that should only happen once.
-Effect once(void Function() fn, {String? debugLabel}) {
-  late Effect e;
-  e = Effect(() {
-    fn();
-    e.dispose();
-    return null;
-  }, debugLabel: debugLabel);
-  return e;
-}
-
-/// Creates an effect that only runs when the selector value changes.
+/// Only the signals read by [selector] are tracked; [callback] runs
+/// untracked. [equals] decides what counts as a change (default `==`).
 ///
 /// ```dart
-/// on(
+/// onChange(
 ///   () => user.value.name,
 ///   (name) => print('Name changed to: $name'),
 /// );
 /// ```
-Effect on<T>(
+Effect onChange<T>(
   T Function() selector,
   void Function(T value) callback, {
-  String? debugLabel,
+  bool Function(T previous, T next)? equals,
   bool fireImmediately = true,
+  String? debugLabel,
 }) {
-  T? previousValue;
-  bool isFirst = true;
-
+  late T previous;
+  var first = true;
   return Effect(() {
-    final currentValue = selector();
-
-    if (isFirst) {
-      isFirst = false;
-      previousValue = currentValue;
-      if (fireImmediately) {
-        callback(currentValue);
-      }
-    } else if (currentValue != previousValue) {
-      previousValue = currentValue;
-      callback(currentValue);
+    final current = selector();
+    if (first) {
+      first = false;
+      previous = current;
+      if (fireImmediately) untracked(() => callback(current));
+      return null;
     }
-
+    final same = equals == null
+        ? previous == current
+        : equals(previous, current);
+    if (!same) {
+      previous = current;
+      untracked(() => callback(current));
+    }
     return null;
-  }, debugLabel: debugLabel);
+  }, debugLabel: debugLabel ?? 'onChange');
 }
