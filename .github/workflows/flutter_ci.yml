@@ -46,3 +46,12 @@ jobs:
       - name: Check the package can be published
         if: matrix.flutter-version == '3.47.9'
         run: flutter pub publish --dry-run
+
+      - name: Test the DevTools extension
+        if: matrix.flutter-version == '3.47.9'
+        working-directory: devtools_extension
+        run: |
+          flutter pub get
+          dart format --output=none --set-exit-if-changed lib test tool
+          flutter analyze
+          flutter test

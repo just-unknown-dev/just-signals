@@ -43,6 +43,13 @@ A rebuilt reactive core and an audit's worth of fixes. See "Migrating from
 
 ### Added
 
+- A **just_signals tab in Flutter DevTools** (debug builds): every signal,
+  computed value and effect with its value, links, run counts and times; the
+  graph around one; a live log of changes; and setting values, notifying,
+  recomputing, and running or pausing effects. Listeners added by
+  `SignalBuilder` and friends are named after their widget. It costs a weak
+  reference per signal until the tab connects, and nothing in release or
+  profile builds. `SignalsDevTools.enabled = false` turns it off.
 - `ReadonlySignal<T>`, the common base of `Signal` and `Computed`; `peek()`,
   `debugLabel` and `watch()` on both.
 - `untracked()`, `Effect.isPaused`, and `equals:` on `Computed`, `computed()`

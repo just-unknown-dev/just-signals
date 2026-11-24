@@ -15,6 +15,7 @@ part of 'reactive.dart';
 abstract class ReadonlySignal<T> implements ValueListenable<T>, _Job {
   ReadonlySignal._(this._debugLabel) {
     SignalScope._current?.register(this);
+    assert(_debugCreated(this));
   }
 
   final String _debugLabel;
@@ -70,10 +71,12 @@ abstract class ReadonlySignal<T> implements ValueListenable<T>, _Job {
   void _addTarget(_Target target) {
     final wasObserved = _isObserved;
     if (_targets.add(target) && !wasObserved) _onFirstObserver();
+    assert(_debugTouched(this));
   }
 
   void _removeTarget(_Target target) {
     if (_targets.remove(target) && !_isObserved) _onLastObserverGone();
+    assert(_debugTouched(this));
   }
 
   /// Something started depending on this.
@@ -139,6 +142,7 @@ abstract class ReadonlySignal<T> implements ValueListenable<T>, _Job {
 
   @override
   void addListener(VoidCallback listener) {
+    assert(_debugTouched(this));
     final count = _listeners[listener];
     if (count != null) {
       _listeners[listener] = count + 1;
@@ -160,6 +164,7 @@ abstract class ReadonlySignal<T> implements ValueListenable<T>, _Job {
   void removeListener(VoidCallback listener) {
     final count = _listeners[listener];
     if (count == null) return;
+    assert(_debugTouched(this));
     if (count > 1) {
       _listeners[listener] = count - 1;
       return;
@@ -206,5 +211,6 @@ abstract class ReadonlySignal<T> implements ValueListenable<T>, _Job {
     if (wasObserved) _onLastObserverGone();
     _owner?._forget(this);
     _owner = null;
+    assert(_debugDisposed(this));
   }
 }

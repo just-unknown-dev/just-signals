@@ -32,6 +32,7 @@ class Effect with _Target implements _Job {
   Effect(this._fn, {String? debugLabel, bool immediate = true})
     : _debugLabel = debugLabel ?? 'Effect' {
     SignalScope._current?.register(this);
+    assert(_debugCreated(this));
     if (immediate) {
       try {
         _run();
@@ -97,6 +98,11 @@ class Effect with _Target implements _Job {
   void _run() {
     if (_isDisposed || _isRunning) return;
     _isRunning = true;
+    Stopwatch? watch;
+    assert(() {
+      watch = _debugStopwatch();
+      return true;
+    }());
     _startBatch();
     try {
       _runCleanup();
@@ -115,6 +121,7 @@ class Effect with _Target implements _Job {
           _ignoredWhileRunning = false;
           _resetNotifiedSources();
         }
+        assert(_debugEffectRan(this, watch));
       }
       if (_isDisposed) {
         _cleanup = cleanup;
@@ -152,12 +159,14 @@ class Effect with _Target implements _Job {
   /// Stops reacting to changes until [resume].
   void pause() {
     _isPaused = true;
+    assert(_debugTouched(this));
   }
 
   /// Starts reacting again, running once if something changed while paused.
   void resume() {
     if (!_isPaused) return;
     _isPaused = false;
+    assert(_debugTouched(this));
     if (!_missedWhilePaused || _isDisposed) return;
     _missedWhilePaused = false;
     _startBatch();
@@ -180,6 +189,7 @@ class Effect with _Target implements _Job {
     if (!_isRunning) _sources = const <ReadonlySignal<Object?>, int>{};
     _owner?._forget(this);
     _owner = null;
+    assert(_debugDisposed(this));
   }
 
   /// Whether this effect has been disposed.

@@ -18,6 +18,8 @@ changes.
   `SignalSelector`, providers and adapters to and from `ValueNotifier`
 - **Async**: `AsyncSignal`, `FutureSignal`, `StreamSignal` and friends, where
   only the latest operation counts
+- **DevTools tab**: every signal, computed value and effect of a running app
+  in Flutter DevTools, with values, links, a live log of changes and editing
 
 ## Installation
 
@@ -195,6 +197,33 @@ final search = DebouncedFutureSignal<List<Result>>(
 );
 search.schedule(() => api.search(query)); // a slower old search never wins
 ```
+
+## Flutter DevTools
+
+Debug builds come with a **just_signals** tab in Flutter DevTools. Run the app
+in debug mode, open DevTools (the link `flutter run` prints, or "Dart: Open
+DevTools" in VS Code) and pick the tab; DevTools asks once whether to enable
+it.
+
+- **List**: every signal, computed value and effect, with its value, how often
+  it changed or ran, how long its last computation took, what it reads and
+  what depends on it. Search, filter by kind, hide what nothing uses, and sort
+  by changes, time or recency. Rows light up as they change.
+- **Details**: the full value, the computed values and effects that read it,
+  and its listeners, named after the widget that added them
+  (`SignalBuilder<int> ← HealthBar ← Hud …`). Set a value that is a bool,
+  number, string or null; notify again, recompute, or run, pause and resume
+  an effect.
+- **Graph**: what the selected node reads on the left and what reads it on
+  the right, up to four links away.
+- **Log**: each write, changed computed value and effect run, with times.
+
+Name what you create to find it there: `Signal(0, debugLabel: 'player.hp')`.
+
+The app does almost nothing for the tab until it connects: it keeps a weak
+reference to each signal, and gathers changes only while a tab is open.
+Release and profile builds record nothing. To leave it out of debug builds
+too, set `SignalsDevTools.enabled = false` before creating any signal.
 
 ## ECS Integration
 

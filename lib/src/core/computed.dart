@@ -108,6 +108,11 @@ class Computed<T> extends ReadonlySignal<T> with _Target {
       this,
       () => (_cached, _hasValue, _error, _errorStack, _version),
     );
+    Stopwatch? watch;
+    assert(() {
+      watch = _debugStopwatch();
+      return true;
+    }());
     _flags |= _computing;
     final previous = _startTracking();
     T? next;
@@ -126,7 +131,10 @@ class Computed<T> extends ReadonlySignal<T> with _Target {
     if (error == null) {
       final result = next as T;
       try {
-        if (_hasValue && _isEqual(_cached as T, result)) return;
+        if (_hasValue && _isEqual(_cached as T, result)) {
+          assert(_debugComputed(this, watch));
+          return;
+        }
       } catch (e, s) {
         // A throwing equals counts as a failed computation.
         error = e;
@@ -138,6 +146,7 @@ class Computed<T> extends ReadonlySignal<T> with _Target {
         _error = null;
         _errorStack = null;
         _version++;
+        assert(_debugComputed(this, watch, change: LogKind.computed));
         return;
       }
     }
@@ -146,7 +155,11 @@ class Computed<T> extends ReadonlySignal<T> with _Target {
     _cached = null;
     _hasValue = false;
     _version++;
+    assert(_debugComputed(this, watch, change: LogKind.error));
   }
+
+  /// Whether [equals] was given (read without a covariance check).
+  bool get _hasCustomEquals => _equals != null;
 
   bool _isEqual(T previous, T next) {
     final equals = _equals;
@@ -175,6 +188,7 @@ class Computed<T> extends ReadonlySignal<T> with _Target {
     if (_listenerVersion == savedVersion) _listenerVersion = _version;
     _flags = (_flags | _dirty) & ~_notified;
     _notify();
+    assert(_debugTouched(this));
   }
 
   /// Clears the mark that dependents were told, here and upstream.
@@ -188,6 +202,7 @@ class Computed<T> extends ReadonlySignal<T> with _Target {
   void _notify() {
     if (_flags & _notified != 0) return;
     _flags |= _stale | _notified;
+    assert(_debugTouched(this));
     _notifyTargets();
     _queueListeners();
   }

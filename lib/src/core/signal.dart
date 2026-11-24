@@ -55,11 +55,13 @@ class Signal<T> extends ReadonlySignal<T> {
   void setSilent(T newValue) {
     _rememberForTransaction();
     _value = newValue;
+    assert(_debugSignalSet(this, newValue, LogKind.silent));
   }
 
   void _write(T newValue) {
     _rememberForTransaction();
     _value = newValue;
+    assert(_debugSignalSet(this, newValue, LogKind.set));
     _changed();
   }
 
@@ -73,6 +75,7 @@ class Signal<T> extends ReadonlySignal<T> {
   void _restore(Object? original) {
     _value = original as T;
     _version++;
+    assert(_debugSignalSet(this, _value, LogKind.rollback));
   }
 
   @override

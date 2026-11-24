@@ -15,14 +15,21 @@
 ///    one, its own version stays put, so nothing downstream reacts.
 library;
 
+import 'dart:async';
 import 'dart:collection';
+import 'dart:convert';
+import 'dart:developer' as developer;
 
 import 'package:flutter/foundation.dart';
+
+import '../devtools/inspector_wire.dart';
 
 part 'batch.dart';
 part 'computed.dart';
 part 'effect.dart';
 part 'graph.dart';
+part 'inspector.dart';
+part 'inspector_service.dart';
 part 'readonly_signal.dart';
 part 'scope.dart';
 part 'signal.dart';

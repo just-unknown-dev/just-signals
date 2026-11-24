@@ -27,7 +27,8 @@
 library;
 
 // Core
-export 'src/core/reactive.dart';
+export 'src/core/reactive.dart'
+    hide InspectorService, debugDescribeSignalListener;
 export 'src/core/selector.dart';
 
 // Flutter widgets
