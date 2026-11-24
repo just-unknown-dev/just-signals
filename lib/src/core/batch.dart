@@ -21,15 +21,43 @@ void batch(void Function() updates) {
   }
 }
 
-/// The values saved by the innermost running [transaction]: each signal
-/// written in it, with the value and version from before its first write.
-Map<Signal<Object?>, (Object?, int)>? _transactionFrame;
+/// A computed's cached value, whether it has one, its cached error and
+/// stack, and its version.
+typedef _ComputedState = (Object?, bool, Object?, StackTrace?, int);
+
+/// What the innermost running [transaction] can undo.
+class _TransactionFrame {
+  /// Each signal written, with its value and version from before its first
+  /// write.
+  final Map<Signal<Object?>, (Object?, int)> signals =
+      LinkedHashMap<Signal<Object?>, (Object?, int)>.identity();
+
+  /// Each computed that recomputed, with its state from before.
+  final Map<Computed<Object?>, _ComputedState> computeds =
+      LinkedHashMap<Computed<Object?>, _ComputedState>.identity();
+
+  bool get isEmpty => signals.isEmpty && computeds.isEmpty;
+
+  /// Hands what this frame would undo to [outer], which may still fail.
+  void mergeInto(_TransactionFrame outer) {
+    for (final entry in signals.entries) {
+      outer.signals.putIfAbsent(entry.key, () => entry.value);
+    }
+    for (final entry in computeds.entries) {
+      outer.computeds.putIfAbsent(entry.key, () => entry.value);
+    }
+  }
+}
+
+/// The frame of the innermost running [transaction].
+_TransactionFrame? _transactionFrame;
 
 /// Runs [updates] as a [batch] that is undone if it throws.
 ///
 /// If [updates] throws, every signal written inside it gets its old value
-/// back, nobody is told about the abandoned values, and the error is
-/// rethrown. A transaction inside another one undoes only its own writes.
+/// back, nobody is told about the abandoned values (computed values that
+/// were read inside it included), and the error is rethrown. A transaction
+/// inside another one undoes only its own writes.
 ///
 /// ```dart
 /// transaction(() {
@@ -39,17 +67,13 @@ Map<Signal<Object?>, (Object?, int)>? _transactionFrame;
 /// ```
 void transaction(void Function() updates) {
   final outer = _transactionFrame;
-  final frame = <Signal<Object?>, (Object?, int)>{};
+  final frame = _TransactionFrame();
   _transactionFrame = frame;
   _startBatch();
   try {
     updates();
-    if (outer != null) {
-      // Committed into the outer transaction, which may still fail.
-      for (final entry in frame.entries) {
-        outer.putIfAbsent(entry.key, () => entry.value);
-      }
-    }
+    // Committed into the outer transaction, which may still fail.
+    if (outer != null) frame.mergeInto(outer);
   } catch (_) {
     _transactionFrame = outer;
     _rollback(frame);
@@ -61,11 +85,11 @@ void transaction(void Function() updates) {
 }
 
 /// Puts back every value saved in [frame].
-void _rollback(Map<Signal<Object?>, (Object?, int)> frame) {
+void _rollback(_TransactionFrame frame) {
   if (frame.isEmpty) return;
   _globalVersion++;
   for (final MapEntry(key: signal, value: (original, originalVersion))
-      in frame.entries) {
+      in frame.signals.entries) {
     signal._restore(original);
     // Dependents that last saw the original value have nothing new to see.
     for (final target in signal._targets) {
@@ -77,5 +101,8 @@ void _rollback(Map<Signal<Object?>, (Object?, int)> frame) {
     }
     // Those that cached a value from inside the transaction look again.
     signal._notifyTargets();
+  }
+  for (final MapEntry(key: computed, value: saved) in frame.computeds.entries) {
+    computed._restoreFromTransaction(saved);
   }
 }

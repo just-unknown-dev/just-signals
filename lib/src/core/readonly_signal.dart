@@ -9,6 +9,9 @@ part of 'reactive.dart';
 /// Listeners are called after the write (or the [batch]) that changed the
 /// value has finished, once per change. An error thrown by a listener is
 /// reported through [FlutterError.reportError] and does not stop the others.
+///
+/// As with a [ChangeNotifier], a listener added twice stays until it is
+/// removed twice; it is called once per change.
 abstract class ReadonlySignal<T> implements ValueListenable<T>, _Job {
   ReadonlySignal._(this._debugLabel) {
     SignalScope._current?.register(this);
@@ -25,7 +28,8 @@ abstract class ReadonlySignal<T> implements ValueListenable<T>, _Job {
   /// Computeds and effects that depend on this.
   final Set<_Target> _targets = LinkedHashSet<_Target>.identity();
 
-  final Set<VoidCallback> _listeners = <VoidCallback>{};
+  /// Each listener with how many times it was added and not yet removed.
+  final Map<VoidCallback, int> _listeners = <VoidCallback, int>{};
 
   /// The listeners as a list, rebuilt only after one is added or removed.
   List<VoidCallback>? _listenerSnapshot;
@@ -109,13 +113,17 @@ abstract class ReadonlySignal<T> implements ValueListenable<T>, _Job {
   @override
   void _runJob() {
     _listenerJobQueued = false;
+    // All removed (or disposed) since the job was queued.
+    if (_listeners.isEmpty) return;
     _prepareForListeners();
     if (_version == _listenerVersion) return;
     _listenerVersion = _version;
-    final listeners = _listenerSnapshot ??= _listeners.toList(growable: false);
+    final listeners = _listenerSnapshot ??= _listeners.keys.toList(
+      growable: false,
+    );
     for (final listener in listeners) {
       // Skip one an earlier listener removed.
-      if (!_listeners.contains(listener)) continue;
+      if (!_listeners.containsKey(listener)) continue;
       try {
         listener();
       } catch (error, stack) {
@@ -131,9 +139,14 @@ abstract class ReadonlySignal<T> implements ValueListenable<T>, _Job {
 
   @override
   void addListener(VoidCallback listener) {
+    final count = _listeners[listener];
+    if (count != null) {
+      _listeners[listener] = count + 1;
+      return;
+    }
     final wasObserved = _isObserved;
     final first = _listeners.isEmpty;
-    if (!_listeners.add(listener)) return;
+    _listeners[listener] = 1;
     _listenerSnapshot = null;
     if (!wasObserved) _onFirstObserver();
     if (first) {
@@ -145,7 +158,13 @@ abstract class ReadonlySignal<T> implements ValueListenable<T>, _Job {
 
   @override
   void removeListener(VoidCallback listener) {
-    if (!_listeners.remove(listener)) return;
+    final count = _listeners[listener];
+    if (count == null) return;
+    if (count > 1) {
+      _listeners[listener] = count - 1;
+      return;
+    }
+    _listeners.remove(listener);
     _listenerSnapshot = null;
     if (!_isObserved) _onLastObserverGone();
   }
@@ -153,7 +172,7 @@ abstract class ReadonlySignal<T> implements ValueListenable<T>, _Job {
   /// Whether anything listens to this.
   bool get hasListeners => _listeners.isNotEmpty;
 
-  /// How many listeners are attached.
+  /// How many different listeners are attached.
   int get listenerCount => _listeners.length;
 
   /// Adds [callback] as a listener and returns a function that removes it.
@@ -170,12 +189,19 @@ abstract class ReadonlySignal<T> implements ValueListenable<T>, _Job {
 
   /// Drops every listener and dependent and leaves its [SignalScope].
   ///
-  /// Computeds and effects that depend on this stop hearing about it.
+  /// Computeds and effects that depend on this stop hearing about it (until
+  /// a later run of theirs reads it again).
   @mustCallSuper
   void dispose() {
     final wasObserved = _isObserved;
     _listeners.clear();
     _listenerSnapshot = null;
+    for (final target in _targets) {
+      // A new map: the target may be part-way through its sources.
+      target._sources = LinkedHashMap<ReadonlySignal<Object?>, int>.identity()
+        ..addAll(target._sources)
+        ..remove(this);
+    }
     _targets.clear();
     if (wasObserved) _onLastObserverGone();
     _owner?._forget(this);

@@ -66,8 +66,13 @@ class Computed<T> extends ReadonlySignal<T> with _Target {
   /// dependency on this computed.
   @override
   T get value {
-    _refresh();
-    _trackRead();
+    try {
+      _refresh();
+    } finally {
+      // Even when a dependency cycle throws, so the reader sees this
+      // computed change once the cycle is broken.
+      _trackRead();
+    }
     final error = _error;
     if (error != null) Error.throwWithStackTrace(error, _errorStack!);
     return _cached as T;
@@ -98,6 +103,11 @@ class Computed<T> extends ReadonlySignal<T> with _Target {
   }
 
   void _recompute() {
+    // Inside a transaction, keep what to put back if it fails.
+    _transactionFrame?.computeds.putIfAbsent(
+      this,
+      () => (_cached, _hasValue, _error, _errorStack, _version),
+    );
     _flags |= _computing;
     final previous = _startTracking();
     T? next;
@@ -113,26 +123,65 @@ class Computed<T> extends ReadonlySignal<T> with _Target {
       _checkedAt = _globalVersion;
       _endTracking(previous, subscribe: _isObserved);
     }
-    if (error != null) {
-      _error = error;
-      _errorStack = stack;
-      _cached = null;
-      _hasValue = false;
-      _version++;
-      return;
+    if (error == null) {
+      final result = next as T;
+      try {
+        if (_hasValue && _isEqual(_cached as T, result)) return;
+      } catch (e, s) {
+        // A throwing equals counts as a failed computation.
+        error = e;
+        stack = s;
+      }
+      if (error == null) {
+        _cached = result;
+        _hasValue = true;
+        _error = null;
+        _errorStack = null;
+        _version++;
+        return;
+      }
     }
-    final result = next as T;
-    if (_hasValue && _isEqual(_cached as T, result)) return;
-    _cached = result;
-    _hasValue = true;
-    _error = null;
-    _errorStack = null;
+    _error = error;
+    _errorStack = stack;
+    _cached = null;
+    _hasValue = false;
     _version++;
   }
 
   bool _isEqual(T previous, T next) {
     final equals = _equals;
-    return equals == null ? previous == next : equals(previous, next);
+    if (equals == null) return previous == next;
+    return untracked(() => equals(previous, next));
+  }
+
+  /// Puts back the state saved by [_recompute] before a [transaction] that
+  /// failed.
+  ///
+  /// The restored value is only a baseline: the next read computes again
+  /// and compares with it, so dependents hear about a change only if the
+  /// result really differs from before the transaction.
+  void _restoreFromTransaction(_ComputedState saved) {
+    final (cached, hasValue, error, errorStack, savedVersion) = saved;
+    _cached = cached as T?;
+    _hasValue = hasValue;
+    _error = error;
+    _errorStack = errorStack;
+    _version++;
+    // Dependents that last saw the saved state have nothing new to see.
+    for (final target in _targets) {
+      final sources = target._sources;
+      if (sources[this] == savedVersion) sources[this] = _version;
+    }
+    if (_listenerVersion == savedVersion) _listenerVersion = _version;
+    _flags = (_flags | _dirty) & ~_notified;
+    _notify();
+  }
+
+  /// Clears the mark that dependents were told, here and upstream.
+  void _resetNotified() {
+    if (_flags & _notified == 0) return;
+    _flags &= ~_notified;
+    _resetNotifiedSources();
   }
 
   @override
@@ -141,6 +190,13 @@ class Computed<T> extends ReadonlySignal<T> with _Target {
     _flags |= _stale | _notified;
     _notifyTargets();
     _queueListeners();
+  }
+
+  @override
+  void _dropJob() {
+    super._dropJob();
+    // Its listeners will not read it now; let its next change through.
+    _resetNotified();
   }
 
   @override

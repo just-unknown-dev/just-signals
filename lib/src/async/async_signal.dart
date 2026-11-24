@@ -37,7 +37,7 @@ enum AsyncState {
 /// // Use in widget
 /// SignalBuilder(
 ///   signal: userSignal,
-///   builder: (_, snapshot, __) {
+///   builder: (_, snapshot, _) {
 ///     if (snapshot.isLoading) return CircularProgressIndicator();
 ///     if (snapshot.hasError) return Text('Error: ${snapshot.error}');
 ///     return Text('Hello ${snapshot.requireData.name}');

@@ -24,13 +24,23 @@ class Effect with _Target implements _Job {
   /// Creates an effect from [fn].
   ///
   /// With [immediate] (the default) it runs at once and starts tracking.
-  /// Without it, nothing is tracked until the first [trigger].
+  /// If that first run throws, the effect is disposed and the error is
+  /// rethrown. Without [immediate], nothing is tracked until the first
+  /// [trigger].
   ///
   /// Inside [SignalScope.run] the effect is registered with that scope.
   Effect(this._fn, {String? debugLabel, bool immediate = true})
     : _debugLabel = debugLabel ?? 'Effect' {
     SignalScope._current?.register(this);
-    if (immediate) _run();
+    if (immediate) {
+      try {
+        _run();
+      } catch (_) {
+        // Nobody has a handle to dispose it with.
+        dispose();
+        rethrow;
+      }
+    }
   }
 
   final void Function()? Function() _fn;
@@ -43,12 +53,20 @@ class Effect with _Target implements _Job {
   bool _isPaused = false;
   bool _missedWhilePaused = false;
 
+  /// A notification came in while running (from the effect's own writes)
+  /// and was let go.
+  bool _ignoredWhileRunning = false;
+
   /// The scope this belongs to, if any.
   SignalScope? _owner;
 
   @override
   void _notify() {
-    if (_isDisposed || _isRunning || _isQueued) return;
+    if (_isRunning) {
+      _ignoredWhileRunning = true;
+      return;
+    }
+    if (_isDisposed || _isQueued) return;
     if (_isPaused) {
       _missedWhilePaused = true;
       return;
@@ -71,6 +89,7 @@ class Effect with _Target implements _Job {
   @override
   void _dropJob() {
     _isQueued = false;
+    _resetNotifiedSources();
   }
 
   /// Runs the effect, tracking what it reads. Writes it makes are announced
@@ -90,6 +109,12 @@ class Effect with _Target implements _Job {
         // Disposed by its own function: dispose() already unsubscribed.
         _endTracking(previous, subscribe: !_isDisposed);
         if (_isDisposed) _sources = const <ReadonlySignal<Object?>, int>{};
+        if (_ignoredWhileRunning) {
+          // The effect's own writes reached computeds it read; they would
+          // otherwise wait for a read that never comes.
+          _ignoredWhileRunning = false;
+          _resetNotifiedSources();
+        }
       }
       if (_isDisposed) {
         _cleanup = cleanup;
@@ -106,10 +131,16 @@ class Effect with _Target implements _Job {
     final cleanup = _cleanup;
     if (cleanup == null) return;
     _cleanup = null;
+    // Untracked: it may run inside another effect or computed (one that
+    // disposes this effect), which must not depend on what it reads.
+    final previous = _activeTarget;
+    _activeTarget = null;
     try {
       cleanup();
     } catch (error, stack) {
       _reportError(error, stack, 'while running the cleanup of $_debugLabel');
+    } finally {
+      _activeTarget = previous;
     }
   }
 

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:just_signals/just_signals.dart';
@@ -217,6 +218,42 @@ void main() {
     expect(a.hasListeners, false);
   });
 
+  testWidgets('SignalBuilder2 keeps listening when its signals swap places', (
+    tester,
+  ) async {
+    final x = Signal(1);
+    final y = Signal(2);
+    Widget builder(Signal<int> first, Signal<int> second) => _wrap(
+      SignalBuilder2<int, int>(
+        signal1: first,
+        signal2: second,
+        builder: (_, a, b, _) => Text('pair $a $b'),
+      ),
+    );
+    await tester.pumpWidget(builder(x, y));
+    await tester.pumpWidget(builder(y, x));
+    expect(_shown(tester, 'pair'), 'pair 2 1');
+    y.value = 5;
+    await tester.pump();
+    expect(_shown(tester, 'pair'), 'pair 5 1');
+    x.value = 7;
+    await tester.pump();
+    expect(_shown(tester, 'pair'), 'pair 5 7');
+  });
+
+  testWidgets('SignalConsumer listens once to a notifier listed twice', (
+    tester,
+  ) async {
+    final notifier = _Notifier();
+    Widget consumer(List<ValueListenable<Object?>> signals) =>
+        SignalConsumer(signals: signals, builder: (_, _) => const SizedBox());
+    await tester.pumpWidget(consumer([notifier, notifier]));
+    expect(notifier.listening, true);
+    await tester.pumpWidget(consumer([notifier]));
+    await tester.pumpWidget(const SizedBox());
+    expect(notifier.listening, false);
+  });
+
   testWidgets('context.createSignal works from initState and is disposed '
       'with the scope', (tester) async {
     late Signal<int> made;
@@ -251,6 +288,13 @@ void main() {
     s.value = 2;
     expect(seen, [0, 1]);
   });
+}
+
+/// A [ValueNotifier] that says whether anything listens to it.
+class _Notifier extends ValueNotifier<int> {
+  _Notifier() : super(0);
+
+  bool get listening => hasListeners;
 }
 
 class _MakesSignal extends StatefulWidget {

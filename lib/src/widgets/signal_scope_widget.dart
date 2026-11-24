@@ -88,7 +88,7 @@ class _SignalScopeInherited extends InheritedWidget {
 ///   create: (context) => Signal(0),
 ///   builder: (context, signal) => SignalBuilder(
 ///     signal: signal,
-///     builder: (_, count, __) => Text('$count'),
+///     builder: (_, count, _) => Text('$count'),
 ///   ),
 /// );
 /// ```
@@ -224,7 +224,8 @@ extension SignalWidgetExtension on BuildContext {
   /// Creates a signal registered with the nearest scope.
   ///
   /// Call it once (in `initState` or a `late final` field), not in `build`,
-  /// or every build makes a new signal.
+  /// or every build makes a new signal. With no [SignalScopeWidget] above,
+  /// nothing owns the signal: dispose it yourself.
   Signal<T> createSignal<T>(T initialValue, {String? debugLabel}) {
     final signal = Signal(initialValue, debugLabel: debugLabel);
     signalScope?.register(signal);
@@ -234,6 +235,7 @@ extension SignalWidgetExtension on BuildContext {
   /// Creates a computed value registered with the nearest scope.
   ///
   /// Call it once (in `initState` or a `late final` field), not in `build`.
+  /// With no [SignalScopeWidget] above, dispose it yourself.
   Computed<T> createComputed<T>(T Function() compute, {String? debugLabel}) {
     final computed = Computed(compute, debugLabel: debugLabel);
     signalScope?.register(computed);

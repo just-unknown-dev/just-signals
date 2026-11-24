@@ -16,7 +16,7 @@ import 'async_signal.dart';
 ///
 /// SignalBuilder(
 ///   signal: messages,
-///   builder: (_, snapshot, __) {
+///   builder: (_, snapshot, _) {
 ///     if (!snapshot.hasData) return Text('No messages');
 ///     return Text(snapshot.requireData.content);
 ///   },

@@ -11,7 +11,7 @@ part of 'reactive.dart';
 /// scope.run(() {
 ///   final count = Signal(0); // Registered with scope
 ///   final doubled = Computed(() => count.value * 2); // Registered with scope
-///   Effect(() => print(doubled.value)); // Registered with scope
+///   watch(() => print(doubled.value)); // An Effect, registered with scope
 /// });
 /// scope.dispose(); // Disposes all three
 /// ```

@@ -1,4 +1,4 @@
-## [2.0.0] - 2026-11-19
+## [2.0.0] - 2026-11-22
 
 A rebuilt reactive core and an audit's worth of fixes. See "Migrating from
 1.x" in the README.
@@ -25,9 +25,21 @@ A rebuilt reactive core and an audit's worth of fixes. See "Migrating from
 - `SignalBuilder` rebuilds on every notification (so `forceSet` with the same
   object rebuilds it), like `ValueListenableBuilder`.
 - Errors thrown by listeners, effects and cleanups are reported through
-  `FlutterError.reportError` and no longer stop the other listeners.
-- `SignalScope.run` registers signals and computed values too;
-  `SignalScope.register` throws for anything else.
+  `FlutterError.reportError` and no longer stop the other listeners. If
+  `FlutterError.onError` itself throws, that error comes out once the batch
+  has finished all its work.
+- An effect whose first run throws is disposed, and the error is rethrown to
+  the code that created it.
+- A listener or effect that runs more than 100 times in one update is taken
+  to be a loop and raises a `StateError` (a long chain of effects, each
+  running once, is fine).
+- A listener added twice stays until it is removed twice, as with
+  `ChangeNotifier`; it is called once per change. `listenerCount` counts
+  different listeners.
+- Cleanups run untracked, and a computed or effect that depended on a
+  disposed signal no longer hears from it, even after re-subscribing.
+- A `transaction` that fails also puts back the computed values read inside
+  it, so their listeners and effects are not told either.
 
 ### Added
 
@@ -68,6 +80,11 @@ A rebuilt reactive core and an audit's worth of fixes. See "Migrating from
 - Every notification copied the listener list.
 - `SignalScopeWidget.of` (and `context.createSignal`) can be used from
   `initState`.
+- `SignalBuilder2` and `SignalBuilder3` stopped listening to a signal when
+  their signals swapped places.
+- `SignalConsumer` left a listener behind when a notifier listed twice was
+  dropped from its list.
+- `ValueNotifierSignal`: the notifier's listeners saw the signal's old value.
 
 ---
 

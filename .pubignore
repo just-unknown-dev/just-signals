@@ -11,10 +11,15 @@ pubspec.lock
 *.iws
 .vscode/
 
-# Git
+# Repository files
 .git/
+.github/
 .gitignore
 .gitattributes
+.metadata
+
+# Local development
+pubspec_overrides.yaml
 
 # Internal documentation (not needed by package consumers)
 CONTRIBUTING.md
@@ -26,6 +31,7 @@ API.md
 
 # Build outputs
 build/
+coverage/
 
 # OS files
 .DS_Store

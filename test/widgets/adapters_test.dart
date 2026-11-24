@@ -54,6 +54,20 @@ void main() {
     expect(s.toSignal(), same(s));
   });
 
+  test('ValueNotifierSignal: each side\'s listeners see both new values', () {
+    final notifier = ValueNotifier(0);
+    final s = ValueNotifierSignal(notifier);
+    final seen = <String>[];
+    notifier.addListener(() => seen.add('notifier: signal is ${s.peek()}'));
+    s.addListener(() => seen.add('signal: notifier is ${notifier.value}'));
+    s.value = 1;
+    expect(seen, ['notifier: signal is 1', 'signal: notifier is 1']);
+    seen.clear();
+    s.forceSet(1);
+    expect(seen, ['signal: notifier is 1']); // the notifier saw no change
+    s.dispose();
+  });
+
   test('ValueNotifierSignal.forceSet updates the notifier too', () {
     final notifier = ValueNotifier(<int>[]);
     final s = ValueNotifierSignal(notifier);

@@ -66,10 +66,7 @@ class Signal<T> extends ReadonlySignal<T> {
   /// Inside a [transaction], keeps the value from before its first write so a
   /// failed transaction can put it back.
   void _rememberForTransaction() {
-    final frame = _transactionFrame;
-    if (frame != null && !frame.containsKey(this)) {
-      frame[this] = (_value, _version);
-    }
+    _transactionFrame?.signals.putIfAbsent(this, () => (_value, _version));
   }
 
   /// Puts back a value saved by [_rememberForTransaction].

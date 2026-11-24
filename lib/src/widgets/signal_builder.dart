@@ -125,10 +125,14 @@ class SignalConsumer extends StatefulWidget {
 }
 
 class _SignalConsumerState extends State<SignalConsumer> with _RebuildOnNotify {
+  /// The signals listened to, each once even when listed twice (a
+  /// [ChangeNotifier] would count a second registration).
+  late Set<ValueListenable<Object?>> _listening = widget.signals.toSet();
+
   @override
   void initState() {
     super.initState();
-    for (final signal in widget.signals) {
+    for (final signal in _listening) {
       signal.addListener(_markNeedsRebuild);
     }
   }
@@ -136,21 +140,19 @@ class _SignalConsumerState extends State<SignalConsumer> with _RebuildOnNotify {
   @override
   void didUpdateWidget(SignalConsumer oldWidget) {
     super.didUpdateWidget(oldWidget);
-    for (final signal in oldWidget.signals) {
-      if (!widget.signals.contains(signal)) {
-        signal.removeListener(_markNeedsRebuild);
-      }
+    final next = widget.signals.toSet();
+    for (final signal in _listening) {
+      if (!next.contains(signal)) signal.removeListener(_markNeedsRebuild);
     }
-    for (final signal in widget.signals) {
-      if (!oldWidget.signals.contains(signal)) {
-        signal.addListener(_markNeedsRebuild);
-      }
+    for (final signal in next) {
+      if (!_listening.contains(signal)) signal.addListener(_markNeedsRebuild);
     }
+    _listening = next;
   }
 
   @override
   void dispose() {
-    for (final signal in widget.signals) {
+    for (final signal in _listening) {
       signal.removeListener(_markNeedsRebuild);
     }
     super.dispose();

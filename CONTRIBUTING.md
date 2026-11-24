@@ -91,8 +91,8 @@ When opening a bug report, include:
 
 | Tool | Minimum version | Recommended version |
 |------|-----------------| --------------------|
-| Flutter | 1.17.0 | 3.41.1 |
-| Dart SDK | 3.11.0 | 3.11.0 |
+| Flutter | 3.41.0 | 3.47.9 |
+| Dart SDK | 3.11.0 | 3.13.x (with Flutter 3.47) |
 
 `just_signals` is a standalone Flutter package. Clone it and work directly inside the package directory.
 
@@ -100,16 +100,17 @@ When opening a bug report, include:
 # Install dependencies
 flutter pub get
 
-# Run unit tests
+# Run the tests (test/example_test.dart drives the example app)
 flutter test
 
-# Run the example app
-cd example
-flutter run
-
-# Lint
+# Formatting and lints, as CI checks them
+dart format --output=none --set-exit-if-changed lib test example
 flutter analyze
 ```
+
+The example (`example/example.dart`) is a single-file app. To try it by hand,
+copy it into a new app made with `flutter create` that depends on this package
+by path.
 
 To test integration with `just_game_engine`, point the engine's `pubspec.yaml`
 to your local fork:
@@ -128,8 +129,8 @@ dependencies:
 - All public APIs must have **doc comments** (`///`).
 - Prefer `const` constructors wherever possible.
 - Do not introduce new dependencies without prior discussion in an issue.
-- Keep subsystems decoupled — changes to core signals must not break widgets, async, ECS, or memory layers.
-- Match the existing file and folder structure under `lib/src/` (`core/`, `widgets/`, `async/`, `ecs/`, `memory/`).
+- Keep subsystems decoupled — changes to core signals must not break the widgets or async signals, or `just_game_engine`'s reactive ECS classes built on them.
+- Match the existing file and folder structure under `lib/src/` (`core/`, `widgets/`, `async/`). `core/` is one library (`reactive.dart`) split into parts, because signals, computed values and effects share private graph bookkeeping.
 - New public APIs must include at least one test in `test/`.
 
 ---

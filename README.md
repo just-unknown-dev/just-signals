@@ -177,7 +177,7 @@ await userSignal.load(() => api.fetchUser(userId)); // a newer load wins
 
 SignalBuilder<SignalSnapshot<User>>(
   signal: userSignal,
-  builder: (_, snapshot, __) {
+  builder: (_, snapshot, _) {
     if (snapshot.isLoading) return const Text('Loading…');
     if (snapshot.hasError) return Text('Error: ${snapshot.error}');
     return Text('Hello ${snapshot.requireData.name}');
@@ -208,13 +208,13 @@ import 'package:just_game_engine/just_game_engine.dart';
 final transformSignals = TransformSignals(transform);
 SignalBuilder<double>(
   signal: transformSignals.x,
-  builder: (_, x, __) => Text('X: $x'),
+  builder: (_, x, _) => Text('X: $x'),
 );
 
 final worldSignal = world.toSignal();
 SignalBuilder<int>(
   signal: worldSignal.entityCount,
-  builder: (_, count, __) => Text('Entities: $count'),
+  builder: (_, count, _) => Text('Entities: $count'),
 );
 ```
 
@@ -242,16 +242,23 @@ directly.
   `dependencies` may include computed values.
 - `SignalBuilder` rebuilds on every notification, `forceSet` included.
 - Listener and effect errors are reported through `FlutterError.reportError`
-  instead of being thrown at the writer.
+  instead of being thrown at the writer. An effect whose first run throws is
+  disposed, and the error is rethrown from its constructor.
+- A listener added twice must be removed twice (as with `ChangeNotifier`);
+  it is still called once per change.
 - `SignalScope.run` registers signals and computed values too, and
   `register` throws for anything else.
 - `FutureListSignal` lost `parallel` (the futures are already running);
   `StreamSignal` lost `cancelOnDispose` (it always cancels);
   `BroadcastStreamSignal` is gone.
+- Two extensions were renamed, which only matters if you name them (in
+  `show`/`hide`, say): `SignalSelectorExtension` is now
+  `SignalSelectExtension`, and `toChangeNotifier()` moved from
+  `SignalToValueNotifier` to `SignalToChangeNotifier`.
 
 ## Best Practices
 
-1. **Batch related updates** to minimise rebuilds.
+1. **Batch related updates**, so listeners and effects run once.
 2. **Select** when a widget needs only part of a signal's value.
 3. **Create computed values once** (as `late final` fields), not in `build`.
 4. **Dispose** signals, computed values and effects you created, or put them

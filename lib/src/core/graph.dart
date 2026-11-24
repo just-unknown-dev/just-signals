@@ -17,9 +17,19 @@ List<_Job> _pending = <_Job>[];
 /// The list being worked through while [_pending] collects the next round.
 List<_Job> _running = <_Job>[];
 
-/// How many rounds of follow-up work one flush may take before it is called
-/// a cycle (effects or listeners that keep changing each other's signals).
-const int _maxFlushRounds = 100;
+/// How many times one listener job or effect may run in one flush before it
+/// is called a cycle (effects or listeners that keep changing each other's
+/// signals). Runs are only counted once a flush is this many rounds long, so
+/// a long chain of effects, each running once, is fine.
+const int _maxFlushRuns = 100;
+
+/// A hard stop for a flush that never repeats a job but never ends either.
+const int _maxFlushRounds = 100000;
+
+/// An error thrown by [FlutterError.onError] itself while a batch was open,
+/// kept until the outermost batch has finished its work.
+Object? _escapedError;
+StackTrace? _escapedStack;
 
 /// Something that runs when a batch ends.
 abstract class _Job {
@@ -100,6 +110,17 @@ mixin _Target {
     }
     return false;
   }
+
+  /// Lets the computed sources (and theirs) announce their next change.
+  ///
+  /// A computed tells its dependents about a change once, then waits to be
+  /// read. When this target let a notification go unread (it was running,
+  /// or its queued run was dropped), the computeds would wait forever.
+  void _resetNotifiedSources() {
+    for (final source in _sources.keys) {
+      if (source is Computed<Object?>) source._resetNotified();
+    }
+  }
 }
 
 void _startBatch() {
@@ -117,21 +138,31 @@ void _endBatch() {
   final previousTarget = _activeTarget;
   _activeTarget = null;
   var rounds = 0;
+  // Runs per job, counted only once the flush gets long.
+  Map<_Job, int>? runs;
+  Object? escaped;
+  StackTrace? escapedStack;
   try {
     while (_pending.isNotEmpty) {
-      if (++rounds > _maxFlushRounds) {
-        _abandonQueue();
-        throw StateError(
-          'just_signals: listeners and effects kept changing signals for '
-          '$_maxFlushRounds rounds. Two of them update each other in a loop.',
-        );
-      }
+      if (++rounds > _maxFlushRuns) runs ??= Map<_Job, int>.identity();
       final jobs = _pending;
       _pending = _running;
       _running = jobs;
       for (var i = 0; i < jobs.length; i++) {
+        final job = jobs[i];
+        if (runs != null) {
+          final count = runs[job] = (runs[job] ?? 0) + 1;
+          if (count > _maxFlushRuns || rounds > _maxFlushRounds) {
+            _abandonQueue();
+            throw StateError(
+              'just_signals: a listener or effect ran more than '
+              '$_maxFlushRuns times in one update. Listeners and effects '
+              "are changing each other's signals in a loop.",
+            );
+          }
+        }
         try {
-          jobs[i]._runJob();
+          job._runJob();
         } catch (error, stack) {
           _reportError(
             error,
@@ -145,7 +176,14 @@ void _endBatch() {
   } finally {
     _activeTarget = previousTarget;
     _batchDepth--;
+    // Taken in any case, so it never comes out of a later, unrelated batch
+    // (a loop error thrown above wins over it).
+    escaped = _escapedError;
+    escapedStack = _escapedStack;
+    _escapedError = null;
+    _escapedStack = null;
   }
+  if (escaped != null) Error.throwWithStackTrace(escaped, escapedStack!);
 }
 
 void _abandonQueue() {
@@ -161,15 +199,29 @@ void _abandonQueue() {
 
 /// Reports an error thrown by a listener, an effect or a cleanup without
 /// stopping the others, the way [ChangeNotifier] does.
+///
+/// Some apps make [FlutterError.onError] rethrow. Inside a batch that error
+/// waits until the outermost batch has run all its work, so no listener or
+/// effect is left queued for good; then it is thrown.
 void _reportError(Object error, StackTrace stack, String context) {
-  FlutterError.reportError(
-    FlutterErrorDetails(
-      exception: error,
-      stack: stack,
-      library: 'just_signals',
-      context: ErrorDescription(context),
-    ),
+  final details = FlutterErrorDetails(
+    exception: error,
+    stack: stack,
+    library: 'just_signals',
+    context: ErrorDescription(context),
   );
+  if (_batchDepth == 0) {
+    FlutterError.reportError(details);
+    return;
+  }
+  try {
+    FlutterError.reportError(details);
+  } catch (escaped, escapedStack) {
+    if (_escapedError == null) {
+      _escapedError = escaped;
+      _escapedStack = escapedStack;
+    }
+  }
 }
 
 /// Runs [fn] without recording the signals it reads as dependencies of the

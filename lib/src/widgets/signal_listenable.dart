@@ -15,7 +15,7 @@ import '../core/reactive.dart';
 ///
 /// AnimatedBuilder(
 ///   animation: notifier,
-///   builder: (_, __) => Text('${count.value}'),
+///   builder: (_, _) => Text('${count.value}'),
 /// );
 /// ```
 class SignalChangeNotifier<T> extends ChangeNotifier
@@ -94,12 +94,17 @@ class ValueNotifierSignal<T> extends Signal<T> {
     super.forceSet(_valueNotifier.value);
   }
 
+  // The signal is written first, inside a batch: the notifier's listeners
+  // (called at once) see the new signal value, and the signal's (called when
+  // the batch ends) see the new notifier value.
   @override
   set value(T newValue) {
     _isUpdating = true;
     try {
-      _valueNotifier.value = newValue;
-      super.value = newValue;
+      batch(() {
+        super.value = newValue;
+        _valueNotifier.value = newValue;
+      });
     } finally {
       _isUpdating = false;
     }
@@ -109,8 +114,10 @@ class ValueNotifierSignal<T> extends Signal<T> {
   void forceSet(T newValue) {
     _isUpdating = true;
     try {
-      _valueNotifier.value = newValue;
-      super.forceSet(newValue);
+      batch(() {
+        super.forceSet(newValue);
+        _valueNotifier.value = newValue;
+      });
     } finally {
       _isUpdating = false;
     }
