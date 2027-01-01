@@ -11,10 +11,17 @@ pubspec.lock
 *.iws
 .vscode/
 
-# Git
+# Repository files
 .git/
+.github/
 .gitignore
 .gitattributes
+.metadata
+
+# Local development
+pubspec_overrides.yaml
+/devtools_options.yaml
+example/devtools_options.yaml
 
 # Internal documentation (not needed by package consumers)
 CONTRIBUTING.md
@@ -24,8 +31,13 @@ TESTING.md
 TEST_RESULTS.md
 API.md
 
-# Build outputs
-build/
+# Build outputs (anchored: extension/devtools/build/ is published)
+/build/
+coverage/
+
+# The DevTools extension's source; its build in extension/devtools/build/
+# is published (build it first: devtools_extension/README.md)
+devtools_extension/
 
 # OS files
 .DS_Store

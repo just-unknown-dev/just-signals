@@ -2,12 +2,12 @@ library;
 
 import 'package:flutter/foundation.dart';
 
-import '../core/signal.dart';
+import '../core/reactive.dart';
 
-/// Adapts a Signal to Flutter's ChangeNotifier interface.
+/// Adapts a [Signal] to Flutter's [ChangeNotifier] interface.
 ///
 /// Useful for integrating signals with existing Flutter code that
-/// expects ChangeNotifier.
+/// expects a ChangeNotifier. Dispose it when done.
 ///
 /// ```dart
 /// final count = Signal(0);
@@ -15,11 +15,12 @@ import '../core/signal.dart';
 ///
 /// AnimatedBuilder(
 ///   animation: notifier,
-///   builder: (_, __) => Text('${count.value}'),
+///   builder: (_, _) => Text('${count.value}'),
 /// );
 /// ```
 class SignalChangeNotifier<T> extends ChangeNotifier
     implements ValueListenable<T> {
+  /// Creates a notifier that notifies whenever [_signal] does.
   SignalChangeNotifier(this._signal) {
     _signal.addListener(notifyListeners);
   }
@@ -29,6 +30,7 @@ class SignalChangeNotifier<T> extends ChangeNotifier
   @override
   T get value => _signal.value;
 
+  /// Writes through to the signal.
   set value(T newValue) => _signal.value = newValue;
 
   @override
@@ -38,15 +40,18 @@ class SignalChangeNotifier<T> extends ChangeNotifier
   }
 }
 
-/// Adapts a ChangeNotifier to a Signal.
+/// A signal that follows a [ChangeNotifier], reading the value through a
+/// getter function each time it notifies.
 ///
 /// ```dart
 /// final notifier = ValueNotifier(0);
 /// final signal = ChangeNotifierSignal(notifier, () => notifier.value);
 /// ```
 class ChangeNotifierSignal<T> extends Signal<T> {
-  ChangeNotifierSignal(this._notifier, this._getValue, {String? debugLabel})
-    : super(_getValue(), debugLabel: debugLabel) {
+  /// Creates a signal holding `getValue()`, read again whenever [_notifier]
+  /// notifies.
+  ChangeNotifierSignal(this._notifier, this._getValue, {super.debugLabel})
+    : super(_getValue()) {
     _notifier.addListener(_onNotifierChanged);
   }
 
@@ -64,7 +69,7 @@ class ChangeNotifierSignal<T> extends Signal<T> {
   }
 }
 
-/// Adapts a ValueNotifier to a Signal.
+/// A signal kept in step with a [ValueNotifier], both ways.
 ///
 /// ```dart
 /// final valueNotifier = ValueNotifier(0);
@@ -72,9 +77,12 @@ class ChangeNotifierSignal<T> extends Signal<T> {
 ///
 /// signal.value = 10; // Updates the ValueNotifier too
 /// ```
+///
+/// [setSilent] and a rolled back [transaction] change only the signal.
 class ValueNotifierSignal<T> extends Signal<T> {
-  ValueNotifierSignal(this._valueNotifier, {String? debugLabel})
-    : super(_valueNotifier.value, debugLabel: debugLabel) {
+  /// Creates a signal mirroring [_valueNotifier].
+  ValueNotifierSignal(this._valueNotifier, {super.debugLabel})
+    : super(_valueNotifier.value) {
     _valueNotifier.addListener(_onNotifierChanged);
   }
 
@@ -83,16 +91,33 @@ class ValueNotifierSignal<T> extends Signal<T> {
 
   void _onNotifierChanged() {
     if (_isUpdating) return;
-    setSilent(_valueNotifier.value);
-    dispatchNotifications();
+    super.forceSet(_valueNotifier.value);
   }
 
+  // The signal is written first, inside a batch: the notifier's listeners
+  // (called at once) see the new signal value, and the signal's (called when
+  // the batch ends) see the new notifier value.
   @override
   set value(T newValue) {
     _isUpdating = true;
     try {
-      _valueNotifier.value = newValue;
-      super.value = newValue;
+      batch(() {
+        super.value = newValue;
+        _valueNotifier.value = newValue;
+      });
+    } finally {
+      _isUpdating = false;
+    }
+  }
+
+  @override
+  void forceSet(T newValue) {
+    _isUpdating = true;
+    try {
+      batch(() {
+        super.forceSet(newValue);
+        _valueNotifier.value = newValue;
+      });
     } finally {
       _isUpdating = false;
     }
@@ -105,54 +130,65 @@ class ValueNotifierSignal<T> extends Signal<T> {
   }
 }
 
-/// Extension to convert ValueListenable to Signal.
+/// Turns any [ValueListenable] into a [Signal].
 extension ValueListenableToSignal<T> on ValueListenable<T> {
-  /// Creates a signal that mirrors this ValueListenable.
+  /// A signal that mirrors this listenable.
+  ///
+  /// A [Signal] is returned as it is. A [ValueNotifier] gets a two-way
+  /// [ValueNotifierSignal]; anything else a one-way [ListenableSignal].
+  /// Dispose the result (unless it is this signal) to stop listening.
   Signal<T> toSignal({String? debugLabel}) {
-    if (this is Signal<T>) {
-      return this as Signal<T>;
+    final self = this;
+    if (self is Signal<T>) return self;
+    if (self is ValueNotifier<T>) {
+      return ValueNotifierSignal(self, debugLabel: debugLabel);
     }
-    if (this is ValueNotifier<T>) {
-      return ValueNotifierSignal(
-        this as ValueNotifier<T>,
-        debugLabel: debugLabel,
-      );
-    }
-
-    // Generic ValueListenable - create read-only mirror
-    final signal = Signal<T>(value, debugLabel: debugLabel);
-    void listener() => signal.value = value;
-    addListener(listener);
-    return signal;
+    return ListenableSignal(self, () => self.value, debugLabel: debugLabel);
   }
 }
 
-/// Extension to convert Signal to ValueNotifier.
-extension SignalToValueNotifier<T> on Signal<T> {
-  /// Creates a ValueNotifier that mirrors this signal.
-  ValueNotifier<T> toValueNotifier() {
-    final notifier = ValueNotifier<T>(value);
+/// Turns a signal or computed into Flutter notifiers.
+extension SignalToValueNotifier<T> on ReadonlySignal<T> {
+  /// A [ValueNotifier] that follows this signal.
+  ///
+  /// Disposing the notifier stops it listening. Writing to it does not
+  /// change the signal.
+  ValueNotifier<T> toValueNotifier() => _FollowingValueNotifier(this);
+}
 
-    void onSignalChanged() {
-      notifier.value = value;
-    }
+/// Turns a signal into a [ChangeNotifier].
+extension SignalToChangeNotifier<T> on Signal<T> {
+  /// Creates a [SignalChangeNotifier] adapter. Dispose it when done.
+  SignalChangeNotifier<T> toChangeNotifier() => SignalChangeNotifier(this);
+}
 
-    addListener(onSignalChanged);
-    return notifier;
+/// The notifier behind [SignalToValueNotifier.toValueNotifier].
+class _FollowingValueNotifier<T> extends ValueNotifier<T> {
+  _FollowingValueNotifier(this._signal) : super(_signal.peek()) {
+    _signal.addListener(_follow);
   }
 
-  /// Creates a ChangeNotifier adapter.
-  SignalChangeNotifier<T> toChangeNotifier() {
-    return SignalChangeNotifier(this);
+  final ReadonlySignal<T> _signal;
+
+  void _follow() {
+    value = _signal.peek();
+  }
+
+  @override
+  void dispose() {
+    _signal.removeListener(_follow);
+    super.dispose();
   }
 }
 
-/// A signal backed by a Listenable (like Animation).
+/// A signal backed by a [Listenable] (like an `Animation`).
 ///
 /// Useful for integrating with Flutter animations.
 class ListenableSignal<T> extends Signal<T> {
-  ListenableSignal(this._listenable, this._getValue, {String? debugLabel})
-    : super(_getValue(), debugLabel: debugLabel) {
+  /// Creates a signal holding `getValue()`, read again whenever
+  /// [_listenable] notifies.
+  ListenableSignal(this._listenable, this._getValue, {super.debugLabel})
+    : super(_getValue()) {
     _listenable.addListener(_onChanged);
   }
 

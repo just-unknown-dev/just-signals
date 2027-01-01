@@ -1,114 +1,108 @@
-library;
+part of 'reactive.dart';
 
-import 'signal.dart';
-
-/// Batches multiple signal updates to defer notifications until the batch completes.
+/// Runs [updates] as one change: listeners and effects run once, after it.
 ///
-/// This prevents unnecessary intermediate rebuilds when updating multiple signals.
+/// Values are written at once, so computed values read inside the batch are
+/// already up to date; only the notifications wait.
 ///
 /// ```dart
 /// batch(() {
 ///   x.value = 10;
 ///   y.value = 20;
 ///   z.value = 30;
-/// }); // Only one notification at the end
+/// }); // Listeners and effects run once, here
 /// ```
 void batch(void Function() updates) {
-  SignalBatch.run(updates);
-}
-
-/// Internal batch management.
-class SignalBatch {
-  SignalBatch._();
-
-  static int _batchDepth = 0;
-  static final Set<Signal<dynamic>> scheduledSignals = {};
-
-  /// Whether we're currently in a batch.
-  static bool get isBatching => _batchDepth > 0;
-
-  /// Runs updates in a batch, deferring notifications.
-  static void run(void Function() updates) {
-    _batchDepth++;
-    try {
-      updates();
-    } finally {
-      _batchDepth--;
-      if (_batchDepth == 0) {
-        _flushBatch();
-      }
-    }
-  }
-
-  /// Flushes all scheduled notifications.
-  static void _flushBatch() {
-    final signals = Set<Signal<dynamic>>.from(scheduledSignals);
-    scheduledSignals.clear();
-
-    for (final signal in signals) {
-      signal.dispatchNotifications();
-    }
+  _startBatch();
+  try {
+    updates();
+  } finally {
+    _endBatch();
   }
 }
 
-/// Runs updates in a transaction that can be rolled back on error.
+/// A computed's cached value, whether it has one, its cached error and
+/// stack, and its version.
+typedef _ComputedState = (Object?, bool, Object?, StackTrace?, int);
+
+/// What the innermost running [transaction] can undo.
+class _TransactionFrame {
+  /// Each signal written, with its value and version from before its first
+  /// write.
+  final Map<Signal<Object?>, (Object?, int)> signals =
+      LinkedHashMap<Signal<Object?>, (Object?, int)>.identity();
+
+  /// Each computed that recomputed, with its state from before.
+  final Map<Computed<Object?>, _ComputedState> computeds =
+      LinkedHashMap<Computed<Object?>, _ComputedState>.identity();
+
+  bool get isEmpty => signals.isEmpty && computeds.isEmpty;
+
+  /// Hands what this frame would undo to [outer], which may still fail.
+  void mergeInto(_TransactionFrame outer) {
+    for (final entry in signals.entries) {
+      outer.signals.putIfAbsent(entry.key, () => entry.value);
+    }
+    for (final entry in computeds.entries) {
+      outer.computeds.putIfAbsent(entry.key, () => entry.value);
+    }
+  }
+}
+
+/// The frame of the innermost running [transaction].
+_TransactionFrame? _transactionFrame;
+
+/// Runs [updates] as a [batch] that is undone if it throws.
 ///
-/// If the updates throw, all signal values are restored to their previous state.
+/// If [updates] throws, every signal written inside it gets its old value
+/// back, nobody is told about the abandoned values (computed values that
+/// were read inside it included), and the error is rethrown. A transaction
+/// inside another one undoes only its own writes.
 ///
 /// ```dart
 /// transaction(() {
 ///   balance.value -= 100;
 ///   if (balance.value < 0) throw InsufficientFundsException();
-/// }); // Rolls back if exception thrown
+/// }); // Rolls back if the exception is thrown
 /// ```
 void transaction(void Function() updates) {
-  SignalTransaction.run(updates);
+  final outer = _transactionFrame;
+  final frame = _TransactionFrame();
+  _transactionFrame = frame;
+  _startBatch();
+  try {
+    updates();
+    // Committed into the outer transaction, which may still fail.
+    if (outer != null) frame.mergeInto(outer);
+  } catch (_) {
+    _transactionFrame = outer;
+    _rollback(frame);
+    rethrow;
+  } finally {
+    _transactionFrame = outer;
+    _endBatch();
+  }
 }
 
-/// Internal transaction management.
-class SignalTransaction {
-  SignalTransaction._();
-
-  static final Map<Signal<dynamic>, dynamic> _snapshots = {};
-  static int _transactionDepth = 0;
-
-  /// Whether we're currently in a transaction.
-  static bool get isInTransaction => _transactionDepth > 0;
-
-  /// Records a signal's value before modification.
-  static void snapshot<T>(Signal<T> signal) {
-    if (isInTransaction && !_snapshots.containsKey(signal)) {
-      _snapshots[signal] = signal.value;
+/// Puts back every value saved in [frame].
+void _rollback(_TransactionFrame frame) {
+  if (frame.isEmpty) return;
+  _globalVersion++;
+  for (final MapEntry(key: signal, value: (original, originalVersion))
+      in frame.signals.entries) {
+    signal._restore(original);
+    // Dependents that last saw the original value have nothing new to see.
+    for (final target in signal._targets) {
+      final sources = target._sources;
+      if (sources[signal] == originalVersion) sources[signal] = signal._version;
     }
+    if (signal._listenerVersion == originalVersion) {
+      signal._listenerVersion = signal._version;
+    }
+    // Those that cached a value from inside the transaction look again.
+    signal._notifyTargets();
   }
-
-  /// Runs updates in a transaction.
-  static void run(void Function() updates) {
-    _transactionDepth++;
-    final hadPreviousSnapshots = _snapshots.isNotEmpty;
-
-    try {
-      batch(updates);
-    } catch (e) {
-      // Rollback on error
-      if (!hadPreviousSnapshots) {
-        _rollback();
-      }
-      rethrow;
-    } finally {
-      _transactionDepth--;
-      if (_transactionDepth == 0) {
-        _snapshots.clear();
-      }
-    }
-  }
-
-  /// Rolls back all signals to their snapshot values.
-  static void _rollback() {
-    for (final entry in _snapshots.entries) {
-      entry.key.setSilent(entry.value);
-    }
-    _snapshots.clear();
-    SignalBatch.scheduledSignals.clear();
+  for (final MapEntry(key: computed, value: saved) in frame.computeds.entries) {
+    computed._restoreFromTransaction(saved);
   }
 }

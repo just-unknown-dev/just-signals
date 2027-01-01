@@ -1,0 +1,57 @@
+name: Flutter CI
+
+# Pushes to main, dev and release branches (release/x.y.z), and pull requests
+# into main or dev.
+on:
+  push:
+    branches: [ "main", "dev", "release/**" ]
+  pull_request:
+    branches: [ "main", "dev" ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        # The lowest Flutter the package supports (the first with Dart
+        # 3.11), and the release the workspace pins.
+        flutter-version: [ '3.41.0', '3.47.9' ]
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ matrix.flutter-version }}
+          channel: 'stable'
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Check formatting
+        if: matrix.flutter-version == '3.47.9'
+        run: dart format --output=none --set-exit-if-changed lib test example
+
+      - name: Analyze code
+        run: flutter analyze
+
+      - name: Run tests
+        run: flutter test
+
+      - name: Check the package can be published
+        if: matrix.flutter-version == '3.47.9'
+        run: flutter pub publish --dry-run
+
+      - name: Test the DevTools extension
+        if: matrix.flutter-version == '3.47.9'
+        working-directory: devtools_extension
+        run: |
+          flutter pub get
+          dart format --output=none --set-exit-if-changed lib test tool
+          flutter analyze
+          flutter test

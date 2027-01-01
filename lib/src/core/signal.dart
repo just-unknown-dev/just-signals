@@ -1,162 +1,88 @@
-library;
+part of 'reactive.dart';
 
-import 'package:flutter/foundation.dart';
-
-import 'batch.dart';
-import 'scope.dart';
-
-/// A reactive primitive that holds a value and notifies listeners when it changes.
+/// A reactive value that notifies its dependents when it changes.
 ///
-/// Signals are the foundation of the reactive system. They provide surgical
-/// precision updates - only the specific widgets/effects that depend on a
-/// signal will rebuild when it changes.
+/// Signals are the foundation of the reactive system. Only the widgets,
+/// computed values and effects that read a signal react when it changes.
 ///
 /// ```dart
 /// final count = Signal(0);
-/// count.value++; // Notifies all listeners
+/// count.value++; // Notifies everything that read count
 /// ```
-class Signal<T> implements ValueListenable<T> {
+class Signal<T> extends ReadonlySignal<T> {
   /// Creates a signal with an initial value.
-  Signal(this._value, {String? debugLabel})
-    : _debugLabel = debugLabel ?? 'Signal<$T>';
+  ///
+  /// Inside [SignalScope.run] the signal is registered with that scope.
+  Signal(T value, {String? debugLabel})
+    : _value = value,
+      super._(debugLabel ?? 'Signal<$T>');
 
   T _value;
-  final String _debugLabel;
-  final Set<VoidCallback> _listeners = {};
 
-  /// Stack of tracking contexts for nested computed/effects.
-  static final List<Set<Signal<dynamic>>> _trackingStack = [];
-
-  /// Whether we're currently tracking dependencies.
-  static bool get isTracking => _trackingStack.isNotEmpty;
-
-  /// Starts tracking signal accesses for dependency detection.
-  static void startTracking() {
-    _trackingStack.add(<Signal<dynamic>>{});
-  }
-
-  /// Stops tracking and returns the accessed signals.
-  static Set<Signal<dynamic>> stopTracking() {
-    if (_trackingStack.isEmpty) {
-      return <Signal<dynamic>>{};
-    }
-    return _trackingStack.removeLast();
-  }
-
-  /// Records this signal as accessed during tracking.
-  void _recordAccess() {
-    if (_trackingStack.isNotEmpty) {
-      _trackingStack.last.add(this);
-    }
-  }
-
-  /// The current value of the signal.
+  /// The current value.
   ///
-  /// Reading this value will register the signal as a dependency
-  /// if called within a tracking context (Computed or Effect).
+  /// Reading it inside a [Computed] or an [Effect] records a dependency.
   @override
   T get value {
-    _recordAccess();
+    _trackRead();
     return _value;
   }
 
-  /// Sets the value and notifies listeners if it changed.
+  /// Sets the value and notifies dependents when it is different (`!=`).
   set value(T newValue) {
-    if (_value != newValue) {
-      _value = newValue;
-      _notifyListeners();
-    }
+    if (_value == newValue) return;
+    _write(newValue);
   }
 
-  /// Updates the value using a function.
+  /// Sets the value to the result of [updater], which gets the current one.
   ///
-  /// Useful for complex updates that depend on the previous value.
+  /// Reading the current value here is not tracked.
   void update(T Function(T current) updater) {
-    value = updater(_value);
+    value = updater(peek());
   }
 
-  /// Sets the value without checking for equality.
+  /// Sets the value and notifies dependents even when it is the same.
   ///
-  /// Forces notification even if the value is the same.
+  /// Use it after changing a list or object in place.
   void forceSet(T newValue) {
-    _value = newValue;
-    _notifyListeners();
+    _write(newValue);
   }
 
-  /// Silently sets the value without notifying listeners.
+  /// Sets the value without notifying anyone.
   ///
-  /// Use with caution - this can cause state inconsistencies.
+  /// Dependents keep what they last saw until the next notifying write.
+  /// Use with caution: this can leave them out of date.
   void setSilent(T newValue) {
+    _rememberForTransaction();
     _value = newValue;
+    assert(_debugSignalSet(this, newValue, LogKind.silent));
   }
 
-  /// Notifies all listeners of a change.
-  void _notifyListeners() {
-    if (SignalBatch.isBatching) {
-      SignalBatch.scheduledSignals.add(this);
-      return;
-    }
-    dispatchNotifications();
+  void _write(T newValue) {
+    _rememberForTransaction();
+    _value = newValue;
+    assert(_debugSignalSet(this, newValue, LogKind.set));
+    _changed();
   }
 
-  /// Actually dispatches notifications to listeners.
-  ///
-  /// This is called internally by the batching system. Avoid calling directly.
-  void dispatchNotifications() {
-    // Create a copy to allow modifications during iteration
-    final listeners = List<VoidCallback>.from(_listeners);
-    for (final listener in listeners) {
-      if (_listeners.contains(listener)) {
-        listener();
-      }
-    }
+  /// Inside a [transaction], keeps the value from before its first write so a
+  /// failed transaction can put it back.
+  void _rememberForTransaction() {
+    _transactionFrame?.signals.putIfAbsent(this, () => (_value, _version));
   }
 
-  @override
-  void addListener(VoidCallback listener) {
-    _listeners.add(listener);
-  }
-
-  @override
-  void removeListener(VoidCallback listener) {
-    _listeners.remove(listener);
-  }
-
-  /// Whether this signal has any listeners.
-  bool get hasListeners => _listeners.isNotEmpty;
-
-  /// The number of current listeners.
-  int get listenerCount => _listeners.length;
-
-  /// Disposes this signal and removes all listeners.
-  void dispose() {
-    _listeners.clear();
-    SignalScope.current?.unregister(this);
-  }
-
-  /// Watches this signal and returns an unsubscribe function.
-  ///
-  /// ```dart
-  /// final unsubscribe = count.watch(() => print('Changed!'));
-  /// // Later...
-  /// unsubscribe();
-  /// ```
-  VoidCallback watch(VoidCallback callback) {
-    addListener(callback);
-    return () => removeListener(callback);
+  /// Puts back a value saved by [_rememberForTransaction].
+  void _restore(Object? original) {
+    _value = original as T;
+    _version++;
+    assert(_debugSignalSet(this, _value, LogKind.rollback));
   }
 
   @override
   String toString() => '$_debugLabel($_value)';
 }
 
-/// Extension for creating signals from values.
-extension SignalExtension<T> on T {
-  /// Creates a signal with this value.
-  Signal<T> get signal => Signal(this);
-}
-
-/// A signal that can be null.
+/// A signal whose value may be null.
 typedef NullableSignal<T> = Signal<T?>;
 
 /// Creates a signal with the given initial value.

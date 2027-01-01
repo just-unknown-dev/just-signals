@@ -83,8 +83,8 @@ void main() {
       expect(count.hasListeners, false);
     });
 
-    test('signal extension creates Signal', () {
-      final count = 42.signal;
+    test('signal() creates a Signal', () {
+      final count = signal(42);
       expect(count.value, 42);
       expect(count, isA<Signal<int>>());
     });
@@ -224,11 +224,15 @@ void main() {
       expect(values, [0, 1]);
     });
 
-    test('on helper only fires on change', () {
+    test('onChange helper only fires on change', () {
       final user = Signal('John');
       List<String> names = [];
 
-      on(() => user.value, (name) => names.add(name), fireImmediately: true);
+      onChange(
+        () => user.value,
+        (name) => names.add(name),
+        fireImmediately: true,
+      );
 
       user.value = 'Jane';
       user.value = 'Jane'; // Same value - shouldn't fire

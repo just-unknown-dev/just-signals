@@ -17,7 +17,7 @@ A practical guide to structuring reactive, data-driven applications using the
 8. [Flutter UI Integration](#8-flutter-ui-integration)
 9. [Async State](#9-async-state)
 10. [ECS Integration](#10-ecs-integration)
-11. [Memory Layer](#11-memory-layer)
+11. [Scopes and Lifetimes](#11-scopes-and-lifetimes)
 12. [Full Game Architecture](#12-full-game-architecture)
 13. [Patterns and Anti-Patterns](#13-patterns-and-anti-patterns)
 14. [Layer Diagram](#14-layer-diagram)
@@ -31,15 +31,21 @@ A practical guide to structuring reactive, data-driven applications using the
 | Primitive    | Purpose                                     | Notifies when…            |
 |--------------|---------------------------------------------|---------------------------|
 | `Signal<T>`  | Mutable reactive value                      | `.value` is set to a new value |
-| `Computed<T>`| Derived value, lazily re-evaluated          | Any tracked dependency changes |
+| `Computed<T>`| Derived value, lazy and cached              | Its result changes        |
 | `Effect`     | Side effect that auto-tracks its own deps   | Any accessed signal changes |
 
-All three implement `ValueListenable<T>` and integrate cleanly with Flutter's
-widget rebuild system.
+`Signal` and `Computed` implement `ValueListenable<T>` (through their common
+base, `ReadonlySignal<T>`) and integrate cleanly with Flutter's widget rebuild
+system.
 
 **Dependency tracking is automatic.** When code inside a `Computed` or `Effect`
 reads a signal's `.value`, that signal is silently registered as a dependency.
-No decorators, no `watch()` calls, no explicit subscription lists required.
+No decorators and no explicit subscription lists are required.
+
+**Updates are glitch-free.** A write marks dependents stale at once; listeners
+and effects run after the write (or the whole `batch`) finishes, each once,
+and always see consistent values. A computed whose new result equals the old
+one stops the change there: nothing downstream reacts.
 
 ---
 
@@ -51,7 +57,7 @@ No decorators, no `watch()` calls, no explicit subscription lists required.
 // Basic signal with initial value
 final score = Signal<int>(0);
 
-// With a debug label (shown in Flutter DevTools)
+// With a debug label (shown by toString() and in error reports)
 final health = Signal<int>(100, debugLabel: 'playerHealth');
 
 // Any type
@@ -72,8 +78,11 @@ score.value = 250;
 // Update using previous value
 score.update((current) => current + 50);
 
-// Force notification even if value is unchanged
-score.forceNotify();
+// Notify even if the value is unchanged (e.g. after mutating a list in place)
+inventory.forceSet(inventory.value);
+
+// Read without becoming a dependency of the surrounding Computed/Effect
+final current = score.peek();
 ```
 
 ### Adding listeners manually
@@ -94,8 +103,13 @@ score.removeListener(_onScoreChanged);
 
 ## 3. Derived State with Computed
 
-`Computed<T>` derives its value from one or more signals. It re-evaluates
-lazily (only on access, and only when dirty) and caches the result.
+`Computed<T>` derives its value from one or more signals. It is lazy: it runs
+on first access, caches the result, and recomputes only when a signal it read
+has changed. If the new result equals the old one (`==`, or a custom `equals:`),
+widgets and effects that depend on it are not notified.
+
+A computed nobody listens to holds no subscriptions, so an unused one is
+garbage collected like any object.
 
 ### Single-dependency computed
 
@@ -135,7 +149,7 @@ final adjustedScore = Computed<int>(
   () => (rawScore.value * multiplier.value).round(),
 );
 
-// healthColorArgb derived from adjustedScore (itself derived)
+// displayColor derived from adjustedScore (itself derived)
 final displayColor = Computed<Color>(() {
   final pct = adjustedScore.value / 1000.0;
   return Color.lerp(Colors.red, Colors.green, pct.clamp(0, 1))!;
@@ -155,7 +169,7 @@ final userName = user.select((u) => u.name);
 // Use in widget
 SignalBuilder<String>(
   signal: userName,
-  builder: (_, name, __) => Text(name),
+  builder: (_, name, _) => Text(name),
 );
 ```
 
@@ -200,7 +214,8 @@ phaseEffect.dispose();
 final health = Signal<int>(100);
 final lives = Signal<int>(3);
 
-final deathEffect = Effect(() {
+// watch() is an Effect without a cleanup
+final deathEffect = watch(() {
   if (health.value <= 0 && lives.value > 0) {
     _respawnPlayer();
   } else if (health.value <= 0 && lives.value == 0) {
@@ -212,13 +227,38 @@ final deathEffect = Effect(() {
 ### Deferred (non-immediate) effects
 
 ```dart
-// immediate: false → only runs when a dependency actually changes,
-// not at construction time
-final saveEffect = Effect(
-  () => _saveScoreToStorage(score.value),
-  immediate: false,
-);
+// immediate: false → nothing runs or is tracked until trigger();
+// from the first trigger on, it re-runs when its dependencies change
+final saveEffect = Effect(() {
+  _saveScoreToStorage(score.value);
+  return null; // no cleanup
+}, immediate: false);
+saveEffect.trigger();
 ```
+
+### Pausing, untracked reads and reacting to one value
+
+```dart
+saveEffect.pause();   // changes are noted but not acted on
+saveEffect.resume();  // runs once if anything changed meanwhile
+
+// Only score is tracked; settings are read without subscribing
+watch(() {
+  final s = score.value;
+  final options = untracked(() => settings.value);
+  _submit(s, options);
+});
+
+// Call back only when the selected value changes
+onChange(() => player.value.level, (level) => _playLevelUpSound(level));
+```
+
+An effect does not re-run because of signals it writes itself. Errors thrown
+by effects (after their first run) and by listeners are reported through
+`FlutterError.reportError` without stopping the others. If an effect's first
+run throws, the error goes to the code that created it and the effect is
+disposed. A listener or effect that runs more than 100 times in one update is
+taken to be in a loop with another one, and a `StateError` is thrown.
 
 ---
 
@@ -227,14 +267,16 @@ final saveEffect = Effect(
 ### `batch()` — defer all notifications until done
 
 Without batching, every individual signal write fires its own set of listener
-callbacks. With `batch()`, listeners are collected and fired once at the end.
+callbacks and effect runs. With `batch()`, they are collected and run once at
+the end. (Widgets are only marked for rebuild, so they rebuild once per frame
+either way.)
 
 ```dart
-// Without batch: wave widget rebuilds, then enemies widget rebuilds separately
+// Without batch: listeners and effects that read both run twice
 wave.value = 2;
 maxEnemies.value = 7;
 
-// With batch: one combined rebuild pass
+// With batch: they run once, with all three values in place
 batch(() {
   wave.value = 2;
   maxEnemies.value = 7;
@@ -242,11 +284,13 @@ batch(() {
 });
 ```
 
-Use `SignalBatch.run()` for the same effect from non-top-level code:
+Values are written immediately, so computed values read inside the batch are
+already up to date — only notifications wait. Batches nest, so an action
+like this one can also be called from inside another batch:
 
 ```dart
 void advanceWave() {
-  SignalBatch.run(() {
+  batch(() {
     wave.update((w) => w + 1);
     maxEnemies.update((m) => m + 1);
     spawnInterval.update((i) => (i - 0.1).clamp(1.5, 4.0));
@@ -264,7 +308,9 @@ transaction(() {
   if (playerGold.value < 0) throw InsufficientFundsException();
   itemInventory.update((inv) => [...inv, item]);
 });
-// If the exception is thrown, playerGold is restored to its pre-transaction value.
+// If the exception is thrown, playerGold is restored to its pre-transaction
+// value, nobody is told about the abandoned values, and the error is rethrown.
+// A transaction inside another one undoes only its own writes.
 ```
 
 ---
@@ -290,6 +336,13 @@ final [nameSignal, volumeSignal] = settings.selectMany([
   (s) => s.playerName,
   (s) => s.musicVolume,
 ]);
+```
+
+Lists have helpers that only notify when the resulting items change:
+
+```dart
+final alive = enemies.whereItems((e) => e.health > 0);
+final names = enemies.mapItems((e) => e.name);
 ```
 
 ---
@@ -332,7 +385,7 @@ class GameState {
   // ── Mutating actions (always batch related changes) ───────────────────────
 
   void takeDamage(int amount) {
-    SignalBatch.run(() {
+    batch(() {
       health.update((h) => (h - amount).clamp(0, maxHealth.value));
       if (health.value == 0) {
         lives.update((l) => l - 1);
@@ -342,20 +395,20 @@ class GameState {
   }
 
   void collectCoin() {
-    SignalBatch.run(() {
+    batch(() {
       score.update((s) => s + 50);
     });
   }
 
   void advanceWave() {
-    SignalBatch.run(() {
+    batch(() {
       wave.update((w) => w + 1);
       score.update((s) => s + 500);
     });
   }
 
   void reset() {
-    SignalBatch.run(() {
+    batch(() {
       phase.value    = GamePhase.loading;
       score.value    = 0;
       health.value   = maxHealth.value;
@@ -442,19 +495,19 @@ class GameHud extends StatelessWidget {
         // Rebuilds only on score changes
         SignalBuilder<int>(
           signal: state.score,
-          builder: (_, score, __) => _ScoreDisplay(score: score),
+          builder: (_, score, _) => _ScoreDisplay(score: score),
         ),
 
         // Rebuilds only on health/maxHealth/color changes
         SignalConsumer(
           signals: [state.health, state.maxHealth, state.healthColorArgb],
-          builder: (_, __) => _HealthBar(state: state),
+          builder: (_, _) => _HealthBar(state: state),
         ),
 
         // Rebuilds only on wave changes
         SignalBuilder<String>(
           signal: state.waveText,
-          builder: (_, text, __) => _WaveLabel(text: text),
+          builder: (_, text, _) => _WaveLabel(text: text),
         ),
       ],
     );
@@ -477,7 +530,7 @@ await leaderboard.load(() => db.getTopScores(limit: 10));
 // In the widget tree
 SignalBuilder(
   signal: leaderboard,
-  builder: (_, snapshot, __) {
+  builder: (_, snapshot, _) {
     if (snapshot.isLoading) return const CircularProgressIndicator();
     if (snapshot.hasError)  return Text('Error: ${snapshot.error}');
     return ScoreList(scores: snapshot.data!);
@@ -492,23 +545,28 @@ final storageUpdates = StreamSignal(storage.watch('settings'));
 
 SignalBuilder(
   signal: storageUpdates,
-  builder: (_, snapshot, __) => SettingsPanel(data: snapshot.data),
+  builder: (_, snapshot, _) => SettingsPanel(data: snapshot.data),
 ),
 ```
 
 ### `FutureSignal<T>` — one-shot async value
 
 ```dart
-final playerName = FutureSignal(storage.getPlayerName());
+final playerName = FutureSignal(() => storage.getPlayerName());
 
 SignalBuilder(
   signal: playerName,
-  builder: (_, snapshot, __) =>
+  builder: (_, snapshot, _) =>
       Text(snapshot.data ?? 'Loading player name…'),
 ),
 ```
 
 ---
+
+## 10. ECS Integration
+
+These classes come from `just_game_engine`, which depends on `just_signals`.
+
 ### `ComponentSignal` — reactive component access
 
 ```dart
@@ -518,7 +576,7 @@ final ts = TransformSignals(transform);
 // Rebuild only when x coordinate changes
 SignalBuilder<double>(
   signal: ts.x,
-  builder: (_, x, __) => Text('X: ${x.toStringAsFixed(1)}'),
+  builder: (_, x, _) => Text('X: ${x.toStringAsFixed(1)}'),
 );
 
 // Updating the signal also updates the underlying component
@@ -533,7 +591,7 @@ final worldSignal = engine.world.toSignal();
 // Reactive entity count
 SignalBuilder<int>(
   signal: worldSignal.entityCount,
-  builder: (_, count, __) => Text('Entities: $count'),
+  builder: (_, count, _) => Text('Entities: $count'),
 );
 
 // Query all enemies reactively
@@ -549,9 +607,8 @@ class EnemyAISystem extends ReactiveSystem {
 
   @override
   void processEntity(Entity entity, double deltaTime) {
+    if (!entity.hasTag('enemy')) return;
     final transform = entity.getComponent<TransformComponent>()!;
-    final tag       = entity.getComponent<TagComponent>()!;
-    if (tag.tag != 'enemy') return;
 
     // Move toward player — only called for entities that changed this tick
     _moveTowardPlayer(transform, deltaTime);
@@ -565,71 +622,33 @@ maintaining performance at high entity counts.
 
 ---
 
-## 11. Memory Layer
+## 11. Scopes and Lifetimes
 
-For 60 FPS loops, avoid allocating objects in hot paths. Use the memory layer
-for particle systems, bullet pools, and entity data arrays.
-
-### `MemoryArena` — pre-allocated typed arrays
-
-```dart
-// Allocate space for up to 500 entities — done once at level load
-final arena = MemoryArena(capacity: 500);
-
-// Acquire a slot — no heap allocation
-final slot = arena.allocate();
-
-// Modify in place
-arena.setPosition(slot, 100.0, 200.0);
-arena.setVelocity(slot, 50.0, -30.0);
-
-// Per-frame: integrate velocity — no allocation
-arena.applyVelocity(slot, deltaTime);
-
-// Release when entity dies
-arena.free(slot);
-```
-
-### `ObjectPool<T>` — reuse expensive objects
+A `SignalScope` owns signals, computed values and effects and disposes them
+together. Everything created inside `scope.run(...)` is registered with it;
+child scopes are disposed with their parent.
 
 ```dart
-final bulletPool = ObjectPool<Bullet>(
-  create: () => Bullet(),
-  reset: (b) => b.reset(),
-  initialSize: 200, // Pre-warm the pool
-);
+final level = SignalScope(debugLabel: 'level');
+final hud = level.createChild(debugLabel: 'hud');
 
-// Acquire — returns a reset object, no allocation after warm-up
-final bullet = bulletPool.acquire();
-bullet.init(origin: playerPos, direction: aimDir, speed: 800);
+level.run(() {
+  final enemiesLeft = Signal(10);
+  watch(() {
+    if (enemiesLeft.value == 0) _openExit();
+  });
+});
 
-// Release on impact — back to pool, no GC pressure
-bulletPool.release(bullet);
+level.dispose(); // disposes the effect, the signal and the hud scope
 ```
 
-### `PoolManager` — centralized pool registry
+In the widget tree, `SignalScopeWidget` owns a scope for its subtree;
+`context.createSignal(...)` (called once, e.g. in `initState`) registers a
+signal with it. `SignalProvider`, `ComputedProvider` and `EffectWidget` own a
+single signal, computed value or effect for their lifetime.
 
-```dart
-final pools = PoolManager();
-
-pools.register<Bullet>(
-  'bullets',
-  ObjectPool<Bullet>(create: () => Bullet(), reset: (b) => b.reset()),
-);
-
-pools.register<Particle>(
-  'particles',
-  ObjectPool<Particle>(
-    create: () => Particle(),
-    reset: (p) => p.reset(),
-    initialSize: 500,
-  ),
-);
-
-// Usage from anywhere
-final bullet   = pools.acquire<Bullet>('bullets');
-final particle = pools.acquire<Particle>('particles');
-```
+The zero-GC memory layer (`MemoryArena`, `ObjectPool`, `PoolManager`,
+`TypedBuffer`) lives in the separate `just_memory` package.
 
 ---
 
@@ -674,7 +693,7 @@ Below is the recommended layered architecture for a Flutter game using
 └─────────────────────────────────────────────────────────────────────┘
            │
 ┌──────────▼─────────────────────────────────────────────────────────┐
-│  Memory Layer (Zero-GC)                             [just_signals] │
+│  Memory Layer (Zero-GC)                              [just_memory] │
 │                                                                     │
 │  MemoryArena   ObjectPool<T>   PoolManager   TypedBuffer            │
 └────────────────────────────────────────────────────────────────────┘
@@ -716,7 +735,7 @@ void _onPlayerHit(Entity enemy) {
 // game_page.dart — react to state surgically
 SignalBuilder<int>(
   signal: _state.score,
-  builder: (_, score, __) => Text('$score'),
+  builder: (_, score, _) => Text('$score'),
 ),
 ```
 
@@ -730,7 +749,7 @@ SignalBuilder<int>(
 ```dart
 // Good — one rebuild pass
 void collectPowerUp() {
-  SignalBatch.run(() {
+  batch(() {
     health.update((h) => (h + 30).clamp(0, maxHealth.value));
     score.update((s) => s + 200);
     statusMessage.value = 'Power-up collected!';
@@ -771,12 +790,13 @@ healthPercent.value = 0.5;
 
 **Never scatter signal writes without batching**
 ```dart
-// BAD — fires 3 separate rebuild passes
+// BAD — listeners and effects run after each of the 3 writes, seeing
+// half-updated state in between
 wave.value++;
 maxEnemies.value++;
 spawnInterval.value -= 0.1;
 
-// GOOD — fires 1 rebuild pass
+// GOOD — they run once, after all three
 batch(() {
   wave.update((w) => w + 1);
   maxEnemies.update((m) => m + 1);
@@ -784,17 +804,16 @@ batch(() {
 });
 ```
 
-**Never read signals inside constructors without lazy init**
+**Never create computed values or selectors in `build`**
 ```dart
-// BAD — isAlive computed runs during construction,
-// but health not yet fully initialised
-final isAlive = Computed(() => health.value > 0); // may fail
+// BAD — a new Computed every build: its cache never survives a frame
+Widget build(BuildContext context) => SignalBuilder<String>(
+  signal: state.user.select((u) => u.name),
+  builder: (_, name, _) => Text(name),
+);
 
-// GOOD — use late
-late final Computed<bool> isAlive;
-GameState() {
-  isAlive = Computed(() => health.value > 0);
-}
+// GOOD — create it once, as a late final field of the state class
+late final userName = user.select((u) => u.name);
 ```
 
 **Never allocate inside game-loop hot paths**
@@ -804,7 +823,7 @@ void update(double dt) {
   position.value = Offset(x + vx * dt, y + vy * dt); // new Offset each frame
 }
 
-// GOOD — use MemoryArena or update components in place
+// GOOD — use just_memory's MemoryArena or update components in place
 arena.applyVelocity(slot, dt);
 ```
 
@@ -834,7 +853,7 @@ just_signals Architecture
   (Flutter widget rebuild — only affected widgets)
 
 ══════════════════════════════════════════════════════════════════════
-  ZERO-GC LAYER (below the signal graph)
+  ZERO-GC LAYER (the separate just_memory package)
 
   ObjectPool<T>    MemoryArena    TypedBuffer    PoolManager
   (particle/bullet pools, entity position arrays — no heap churn)
@@ -843,4 +862,4 @@ just_signals Architecture
 
 ---
 
-*Guide version 1.0 · just_signals 1.0 · just_game_engine demo*
+*Guide version 2.0 · just_signals 2.0 · just_game_engine demo*

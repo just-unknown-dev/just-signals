@@ -29,3 +29,7 @@ migrate_working_dir/
 .flutter-plugins-dependencies
 /build/
 /coverage/
+
+# The DevTools extension's build (made before publishing, see
+# devtools_extension/README.md; .pubignore still publishes it)
+/extension/devtools/build/

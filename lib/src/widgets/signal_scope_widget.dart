@@ -2,38 +2,44 @@ library;
 
 import 'package:flutter/widgets.dart';
 
-import '../core/signal.dart';
-import '../core/computed.dart';
-import '../core/effect.dart';
-import '../core/scope.dart';
+import '../core/reactive.dart';
 
-/// Provides a SignalScope to descendant widgets for automatic cleanup.
+/// Provides a [SignalScope] to descendant widgets for automatic cleanup.
 ///
-/// When this widget is disposed, all signals, computed values, and effects
-/// created within its scope are automatically disposed.
+/// When this widget is disposed, everything registered with its scope is
+/// disposed too. Register with [SignalWidgetExtension.createSignal] and
+/// [SignalWidgetExtension.createComputed], or with `scope.run(...)`:
 ///
 /// ```dart
 /// SignalScopeWidget(
 ///   child: MyGameUI(),
 /// );
 ///
-/// // In MyGameUI:
-/// final count = Signal(0); // Auto-disposed when SignalScopeWidget unmounts
+/// // In MyGameUI's State:
+/// late final count = context.createSignal(0); // Disposed with the scope
 /// ```
 class SignalScopeWidget extends StatefulWidget {
+  /// Creates a widget that owns a [SignalScope] for [child]'s subtree.
   const SignalScopeWidget({super.key, required this.child, this.debugLabel});
 
+  /// The subtree that can use the scope.
   final Widget child;
+
+  /// A name for the scope, for debugging.
   final String? debugLabel;
 
-  /// Gets the nearest SignalScope from the widget tree.
+  /// The nearest [SignalScope] above [context], if any.
+  ///
+  /// The scope never changes for the life of a [SignalScopeWidget], so this
+  /// does not make [context] depend on it, and it may be called from
+  /// `initState`.
   static SignalScope? of(BuildContext context) {
     return context
-        .dependOnInheritedWidgetOfExactType<_SignalScopeInherited>()
+        .getInheritedWidgetOfExactType<_SignalScopeInherited>()
         ?.scope;
   }
 
-  /// Gets the nearest SignalScope, throwing if none found.
+  /// The nearest [SignalScope] above [context]; throws if there is none.
   static SignalScope require(BuildContext context) {
     final scope = of(context);
     if (scope == null) {
@@ -47,13 +53,7 @@ class SignalScopeWidget extends StatefulWidget {
 }
 
 class _SignalScopeWidgetState extends State<SignalScopeWidget> {
-  late SignalScope _scope;
-
-  @override
-  void initState() {
-    super.initState();
-    _scope = SignalScope(debugLabel: widget.debugLabel);
-  }
+  late final SignalScope _scope = SignalScope(debugLabel: widget.debugLabel);
 
   @override
   void dispose() {
@@ -78,21 +78,22 @@ class _SignalScopeInherited extends InheritedWidget {
   }
 }
 
-/// A widget that provides signals with automatic lifecycle management.
+/// A widget that owns a signal for its lifetime.
 ///
-/// Signals created in the [create] callback are automatically disposed
-/// when this widget unmounts.
+/// The signal from [create] is made once and disposed when this widget
+/// unmounts.
 ///
 /// ```dart
 /// SignalProvider<int>(
 ///   create: (context) => Signal(0),
 ///   builder: (context, signal) => SignalBuilder(
 ///     signal: signal,
-///     builder: (_, count, __) => Text('$count'),
+///     builder: (_, count, _) => Text('$count'),
 ///   ),
 /// );
 /// ```
 class SignalProvider<T> extends StatefulWidget {
+  /// Creates a widget that owns the signal made by [create].
   const SignalProvider({
     super.key,
     required this.create,
@@ -100,13 +101,13 @@ class SignalProvider<T> extends StatefulWidget {
     this.dispose,
   });
 
-  /// Creates the signal.
+  /// Creates the signal. Called once, from `initState`.
   final Signal<T> Function(BuildContext context) create;
 
   /// Builds the child widget with access to the signal.
   final Widget Function(BuildContext context, Signal<T> signal) builder;
 
-  /// Optional custom dispose logic.
+  /// Optional custom dispose logic, used instead of `signal.dispose()`.
   final void Function(Signal<T> signal)? dispose;
 
   @override
@@ -114,7 +115,7 @@ class SignalProvider<T> extends StatefulWidget {
 }
 
 class _SignalProviderState<T> extends State<SignalProvider<T>> {
-  late Signal<T> _signal;
+  late final Signal<T> _signal;
 
   @override
   void initState() {
@@ -124,8 +125,9 @@ class _SignalProviderState<T> extends State<SignalProvider<T>> {
 
   @override
   void dispose() {
-    if (widget.dispose != null) {
-      widget.dispose!(_signal);
+    final custom = widget.dispose;
+    if (custom != null) {
+      custom(_signal);
     } else {
       _signal.dispose();
     }
@@ -138,15 +140,22 @@ class _SignalProviderState<T> extends State<SignalProvider<T>> {
   }
 }
 
-/// A widget that creates and provides a computed value.
+/// A widget that owns a computed value for its lifetime.
+///
+/// [compute] is captured on the first build; a different function passed
+/// later is ignored. Give the widget a new key to start over.
 class ComputedProvider<T> extends StatefulWidget {
+  /// Creates a widget that owns `Computed(compute)`.
   const ComputedProvider({
     super.key,
     required this.compute,
     required this.builder,
   });
 
+  /// The computation, captured once.
   final T Function() compute;
+
+  /// Builds the child widget with access to the computed value.
   final Widget Function(BuildContext context, Computed<T> computed) builder;
 
   @override
@@ -154,13 +163,7 @@ class ComputedProvider<T> extends StatefulWidget {
 }
 
 class _ComputedProviderState<T> extends State<ComputedProvider<T>> {
-  late Computed<T> _computed;
-
-  @override
-  void initState() {
-    super.initState();
-    _computed = Computed(widget.compute);
-  }
+  late final Computed<T> _computed = Computed(widget.compute);
 
   @override
   void dispose() {
@@ -174,11 +177,18 @@ class _ComputedProviderState<T> extends State<ComputedProvider<T>> {
   }
 }
 
-/// A widget that runs an effect and cleans it up on dispose.
+/// A widget that runs an effect while it is mounted.
+///
+/// [effect] is captured on the first build; a different function passed
+/// later is ignored. Give the widget a new key to start over.
 class EffectWidget extends StatefulWidget {
+  /// Creates a widget that runs [effect] until it unmounts.
   const EffectWidget({super.key, required this.effect, required this.child});
 
+  /// The effect function, captured once. It may return a cleanup.
   final void Function()? Function() effect;
+
+  /// The subtree below.
   final Widget child;
 
   @override
@@ -186,7 +196,7 @@ class EffectWidget extends StatefulWidget {
 }
 
 class _EffectWidgetState extends State<EffectWidget> {
-  late Effect _effect;
+  late final Effect _effect;
 
   @override
   void initState() {
@@ -206,24 +216,29 @@ class _EffectWidgetState extends State<EffectWidget> {
   }
 }
 
-/// Extension for creating scoped signals in widget lifecycle.
+/// Creates signals owned by the nearest [SignalScopeWidget].
 extension SignalWidgetExtension on BuildContext {
-  /// Gets the nearest SignalScope.
+  /// The nearest [SignalScope], if any.
   SignalScope? get signalScope => SignalScopeWidget.of(this);
 
-  /// Creates a signal in the nearest scope.
+  /// Creates a signal registered with the nearest scope.
+  ///
+  /// Call it once (in `initState` or a `late final` field), not in `build`,
+  /// or every build makes a new signal. With no [SignalScopeWidget] above,
+  /// nothing owns the signal: dispose it yourself.
   Signal<T> createSignal<T>(T initialValue, {String? debugLabel}) {
-    final scope = signalScope;
     final signal = Signal(initialValue, debugLabel: debugLabel);
-    scope?.register(signal);
+    signalScope?.register(signal);
     return signal;
   }
 
-  /// Creates a computed in the nearest scope.
+  /// Creates a computed value registered with the nearest scope.
+  ///
+  /// Call it once (in `initState` or a `late final` field), not in `build`.
+  /// With no [SignalScopeWidget] above, dispose it yourself.
   Computed<T> createComputed<T>(T Function() compute, {String? debugLabel}) {
-    final scope = signalScope;
     final computed = Computed(compute, debugLabel: debugLabel);
-    scope?.register(computed);
+    signalScope?.register(computed);
     return computed;
   }
 }
